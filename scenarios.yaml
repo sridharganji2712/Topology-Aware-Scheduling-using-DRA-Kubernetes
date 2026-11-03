@@ -29,6 +29,17 @@ scenarios:
     occupy:
       - {node: n1, root: pci0000:00, gpus: 3}
       - {node: n2, root: pci0000:00, gpus: 3}
+  # ---- Phase 1, group A: core DRA claim shapes (plain GPU nodes). Exact count + matchAttribute are covered by S5.
+  - {id: A1, kind: alloc_all, title: "allocationMode All: every GPU of node n2", node: n2}
+  - {id: A2, kind: alloc_all, title: "allocationMode All, no node given: all GPUs of whichever node is picked"}
+  - {id: A3, kind: multi_request, title: "one claim, two requests (1 + 2 GPUs): 3 distinct GPUs on one node", counts: [1, 2]}
+  - {id: A4, kind: cel_attr, title: "CEL on a driver attribute: index == 3", index: 3}
+  - {id: A5, kind: cel_attr, title: "CEL on topology: pcieRoot == pci0000:90 (only n3 gpu-3)", root: "pci0000:90"}
+  - {id: A6, kind: claim_template, title: "ResourceClaimTemplate: 2 pods get 2 separate claims and different GPUs", pods: 2}
+  - {id: A7, kind: shared_claim, title: "one claim shared by 2 containers of one pod", mode: containers}
+  - {id: A8, kind: shared_claim, title: "one claim shared by 2 pods", mode: pods}
+  - {id: A9, kind: shared_claim, title: "one claim shared by an init container and the main container", mode: init}
+  - {id: A10, kind: opaque_config, title: "opaque driver config: TimeSlicing on one GPU, SpacePartitioning(10) on another", node: n2}
   - {id: S3a, kind: partition_slice, title: "right-sized slice: 1 partition of 8-24Gi", slices: 1, min_gi: 8, max_gi: 24, claims: 1}
   - {id: S3b, kind: partition_slice, title: "4 small jobs, 1 slice each", slices: 1, min_gi: 8, max_gi: 24, claims: 4}
   - {id: S3c, kind: partition_slice, title: "9 slice claims, only 8 slices exist (1 stays Pending)", slices: 1, min_gi: 8, max_gi: 24, claims: 9}

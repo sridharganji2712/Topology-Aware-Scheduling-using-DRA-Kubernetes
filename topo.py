@@ -137,7 +137,36 @@ def expect(sc, topo):
                 if g[1] >= gi and g[2] >= comp_for(gi):
                     g[1] -= gi; g[2] -= comp_for(gi); placed += 1; nodes.add(g[0]); break
         return dict(claims=len(sc["claims_gi"]), alloc=placed, nodes=nodes)
+    # ---- Phase 1 group A: core claim shapes (all on plain nodes, empty cluster)
+    plain = [n for n in topo.values() if n.mode == "plain"]
+    if k == "alloc_all":
+        nodes = {sc["node"]} if sc.get("node") else {n.id for n in plain}
+        return dict(claims=1, alloc=1 if nodes else 0, nodes=nodes, running=1 if nodes else 0)
+    if k == "multi_request":
+        nodes = {n.id for n in plain if n.n_gpu >= sum(sc["counts"])}
+        return dict(claims=1, alloc=1 if nodes else 0, nodes=nodes, running=1 if nodes else 0)
+    if k == "cel_attr":
+        nodes = {n.id for n in plain if any(gpu_matches(sc, g) for g in n.gpus())}
+        return dict(claims=1, alloc=1 if nodes else 0, nodes=nodes, running=1 if nodes else 0)
+    if k == "claim_template":
+        alloc = min(sc["pods"], sum(n.n_gpu for n in plain))
+        return dict(claims=sc["pods"], alloc=alloc, nodes={n.id for n in plain}, running=alloc)
+    if k == "shared_claim":
+        pods = 2 if sc["mode"] == "pods" else 1
+        return dict(claims=1, alloc=1 if plain else 0, nodes={n.id for n in plain}, running=pods if plain else 0)
+    if k == "opaque_config":
+        ok = sc["node"] in {n.id for n in plain} and topo[sc["node"]].n_gpu >= 2
+        return dict(claims=1, alloc=int(ok), nodes={sc["node"]} if ok else set(), running=int(ok))
     die(f"unknown scenario kind {k}")
+
+
+CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config")
+
+
+def gpu_matches(sc, g):
+    """cel_attr: does published GPU g=(dev, root, mem, kind) satisfy the scenario's index/root filter?"""
+    idx = int(g[0].split("-")[1])
+    return (sc.get("index") is None or idx == sc["index"]) and (sc.get("root") is None or g[1] == sc["root"])
 
 
 def validate_scenarios(scs):
@@ -146,6 +175,10 @@ def validate_scenarios(scs):
             die(f"{sc['id']}: max_gi must be < {GPU_MEM_GI} (otherwise the 'full' device also matches)")
         if sc["kind"] == "capacity_share" and any(g > GPU_MEM_GI or g < 1 for g in sc["claims_gi"]):
             die(f"{sc['id']}: claims_gi must be 1..{GPU_MEM_GI}")
+        if sc["kind"] == "cel_attr" and sc.get("index") is None and sc.get("root") is None:
+            die(f"{sc['id']}: cel_attr needs index and/or root")
+        if sc["kind"] == "shared_claim" and sc.get("mode") not in ("containers", "pods", "init"):
+            die(f"{sc['id']}: shared_claim mode must be containers, pods or init")
 
 
 # ---------------------------------------------------------------- manifests (offline)
@@ -199,6 +232,86 @@ def build_claims(sc, topo):
                 "deviceClassName": "topo-share",
                 "capacity": {"requests": {"memory": f"{gi}Gi", "compute": str(comp_for(gi))}}}}]))
     return out
+
+
+# ---- Phase 1 group A builders
+def gpu_req(name, count=1, cel=None, all_=False):
+    ex = {"deviceClassName": "topo-gpu"}
+    if all_:
+        ex["allocationMode"] = "All"
+    else:
+        ex["count"] = count
+    if cel:
+        ex["selectors"] = [{"cel": {"expression": cel}}]
+    return {"name": name, "exactly": ex}
+
+
+def template_obj(name, requests):
+    return {"apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaimTemplate",
+            "metadata": {"name": name, "labels": {"lab": "test"}},
+            "spec": {"metadata": {"labels": {"lab": "test"}}, "spec": {"devices": {"requests": requests}}}}
+
+
+def mk_pod(name, refs, containers=("c",), init=None, node=None):
+    """refs: {ref_name: ("claim" | "template", object_name)}. Every container (and the init container) uses every ref."""
+    use = [{"name": r} for r in refs]
+    ctr = lambda c, cmd: {"name": c, "image": "busybox:1.36", "command": ["sh", "-c", cmd], "resources": {"claims": use}}
+    spec = {"terminationGracePeriodSeconds": 0,
+            "containers": [ctr(c, "env; sleep 9999") for c in containers],
+            "resourceClaims": [{"name": r, ("resourceClaimName" if kind == "claim" else "resourceClaimTemplateName"): obj}
+                               for r, (kind, obj) in refs.items()]}
+    if init:
+        spec["initContainers"] = [ctr(init, "env")]
+    if node:
+        spec["nodeSelector"] = {"lab-node": node}
+    return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": {"lab": "test"}}, "spec": spec}
+
+
+def gpu_config(driver, sharing):
+    return {"opaque": {"driver": driver, "parameters": {
+        "apiVersion": "gpu.resource.example.com/v1alpha1", "kind": "GpuConfig", "sharing": sharing}}}
+
+
+def build_core(sc, topo):
+    """-> list of objects (claims/templates/pods) for a group A scenario. Pods are the objects with kind Pod."""
+    k, b = sc["kind"], sc["id"].lower()
+    plain = [n for n in topo.values() if n.mode == "plain"]
+    one = lambda reqs, cons=None: [claim_obj(f"{b}-0", reqs, cons), mk_pod(f"p-{b}-0", {"g": ("claim", f"{b}-0")})]
+    if k == "alloc_all":
+        cel = f'device.driver == "{topo[sc["node"]].gpu_driver}"' if sc.get("node") else None
+        return one([gpu_req("gpus", cel=cel, all_=True)])
+    if k == "multi_request":
+        return one([gpu_req(f"r{i}", c) for i, c in enumerate(sc["counts"])])
+    if k == "cel_attr":
+        conds = []
+        if sc.get("index") is not None:
+            conds.append('device.attributes["{D}"].index == %d' % sc["index"])
+        if sc.get("root") is not None:
+            dom, attr = PCIE.rsplit("/", 1)
+            conds.append(f'device.attributes["{dom}"].{attr} == "{sc["root"]}"')
+        cel = " || ".join(f'(device.driver == "{n.gpu_driver}" && ' + " && ".join(c.replace("{D}", n.gpu_driver) for c in conds) + ")"
+                          for n in plain) or "false"
+        return one([gpu_req("gpu", cel=cel)])
+    if k == "claim_template":
+        return [template_obj(f"{b}-tpl", [gpu_req("gpu")])] + [
+            mk_pod(f"p-{b}-{i}", {"g": ("template", f"{b}-tpl")}) for i in range(sc["pods"])]
+    if k == "shared_claim":
+        claim, ref = claim_obj(f"{b}-0", [gpu_req("gpu")]), {"g": ("claim", f"{b}-0")}
+        if sc["mode"] == "containers":
+            return [claim, mk_pod(f"p-{b}-0", ref, containers=("c0", "c1"))]
+        if sc["mode"] == "pods":
+            return [claim, mk_pod(f"p-{b}-0", ref), mk_pod(f"p-{b}-1", ref)]
+        return [claim, mk_pod(f"p-{b}-0", ref, init="init0")]
+    if k == "opaque_config":
+        drv = topo[sc["node"]].gpu_driver
+        cel = f'device.driver == "{drv}"'
+        claim = claim_obj(f"{b}-0", [gpu_req("ts", cel=cel), gpu_req("sp", cel=cel)])
+        claim["spec"]["devices"]["config"] = [
+            dict(requests=["ts"], **gpu_config(drv, {"strategy": "TimeSlicing", "timeSlicingConfig": {"interval": "Long"}})),
+            dict(requests=["sp"], **gpu_config(drv, {"strategy": "SpacePartitioning",
+                                                      "spacePartitioningConfig": {"partitionCount": 10}}))]
+        return [claim, mk_pod(f"p-{b}-0", {"g": ("claim", f"{b}-0")})]
+    die(f"build_core: unknown kind {k}")
 
 
 # ---------------------------------------------------------------- helm values (offline)
@@ -334,6 +447,9 @@ def cmd_selftest(a):
             "S5d": (1, 0, set()), "S5x": (1, 1, {"n1", "n2", "n3"}), "S3a": (1, 1, {"n4"}), "S3b": (4, 4, {"n4"}),
             "F1": (1, 1, {"n1"}), "F2": (1, 0, set()),
             "S3c": (9, 8, {"n4"}), "S3d": (2, 2, {"n5"}), "S3e": (2, 1, {"n5"})}
+    p3 = {"n1", "n2", "n3"}
+    want.update({"A1": (1, 1, {"n2"}), "A2": (1, 1, p3), "A3": (1, 1, p3), "A4": (1, 1, p3), "A5": (1, 1, {"n3"}),
+                 "A6": (2, 2, p3), "A7": (1, 1, p3), "A8": (1, 1, p3), "A9": (1, 1, p3), "A10": (1, 1, {"n2"})})
     scs, bad = load_scenarios(), 0
     validate_scenarios(scs)
     for sc in scs:
@@ -342,6 +458,12 @@ def cmd_selftest(a):
         ok = got == want[sc["id"]]
         bad += not ok
         print(f"[{'ok' if ok else 'BAD'}] {sc['id']} {got}" + ("" if ok else f" expected {want[sc['id']]}"))
+        if sc["kind"] in CORE_KINDS:
+            objs = build_core(sc, topo)
+            assert any(o["kind"] == "Pod" for o in objs), sc["id"]
+            for o in objs:
+                assert sc["id"].lower() + "-" in o["metadata"]["name"], o["metadata"]["name"]
+            continue
         for c in build_claims(sc, topo):
             assert c["metadata"]["name"].startswith(sc["id"].lower()), c
     # helm value keys must exist in the chart
@@ -450,12 +572,12 @@ def cmd_show(a):
     topo = load_topology()
     sc = next((s for s in load_scenarios() if s["id"].lower() == a.id.lower()), None) or die(f"no scenario {a.id}")
     print("---\n".join(yaml.safe_dump(c, sort_keys=False) for c in device_classes(topo)))
-    for c in build_claims(sc, topo):
+    for c in (build_core(sc, topo) if sc["kind"] in CORE_KINDS else build_claims(sc, topo)):
         print("---\n" + yaml.safe_dump(c, sort_keys=False))
 
 
 def cleanup_test_objects():
-    kc("delete", "pod,resourceclaim", "-l", "lab=test", "--wait=true", "--timeout=120s", "--ignore-not-found", check=False)
+    kc("delete", "pod,resourceclaim,resourceclaimtemplate", "-l", "lab=test", "--wait=true", "--timeout=120s", "--ignore-not-found", check=False)
 
 
 def run_fragmentation(sc, topo, nm, keep=False):
@@ -538,9 +660,165 @@ def run_fragmentation(sc, topo, nm, keep=False):
                 got=f"target {target_state}", rows=rows, notes=notes)
 
 
+class Live:
+    """Snapshot of the cluster after a scenario settled, with lookup helpers."""
+    def __init__(self, nm):
+        self.inv = {v: k for k, v in nm.items()}
+        self.slices = live_slices()
+        self.pods = {p["metadata"]["name"]: p for p in kjson("get", "pods", "-l", "lab=test")["items"]}
+        self.claims = {c["metadata"]["name"]: c for c in kjson("get", "resourceclaims")["items"]}
+
+    def phase(self, pod):
+        return self.pods.get(pod, {}).get("status", {}).get("phase", "Missing")
+
+    def claim_name(self, pod, ref):
+        """Real claim name behind a pod's claim ref (resolves template-generated claims)."""
+        r = ref.get("resourceClaimName")
+        if r:
+            return r
+        st = self.pods.get(pod, {}).get("status", {}).get("resourceClaimStatuses") or []
+        return next((s.get("resourceClaimName") for s in st if s["name"] == ref["name"]), None)
+
+    def results(self, claim):
+        al = ((self.claims.get(claim) or {}).get("status") or {}).get("allocation")
+        return al["devices"]["results"] if al else []
+
+    def node(self, results):
+        return self.inv.get(results[0]["pool"], results[0]["pool"]) if results else None
+
+    def root(self, r):
+        return self.slices.get((r["driver"], r["pool"], r["device"]), {}).get("root")
+
+    def env(self, pod, container):
+        return dict(re.findall(r"^(GPU_DEVICE_[A-Z0-9_]+)=(.*)$", kc("logs", pod, "-c", container, check=False), re.M))
+
+    def why(self, pod):
+        conds = self.pods.get(pod, {}).get("status", {}).get("conditions", [])
+        return next((c.get("message", "") for c in conds if c["type"] == "PodScheduled"), "")[:110]
+
+
+def env_key(dev):
+    """Driver's env prefix for a device: gpu-0-partition-1 -> GPU_DEVICE_0_PARTITION_1."""
+    return "GPU_DEVICE_" + dev[4:].upper().replace("-", "_")
+
+
+def core_checks(sc, topo, lv, pods, claims):
+    """Kind-specific checks. claims: {claim_name: results}. -> list of failure notes."""
+    k, bad = sc["kind"], []
+    allocated = {cn: res for cn, res in claims.items() if res}
+    if k == "alloc_all":
+        for cn, res in allocated.items():
+            n = lv.node(res)
+            if n in topo and len(res) != topo[n].n_gpu:
+                bad.append(f"{cn}: got {len(res)} GPUs, node {n} has {topo[n].n_gpu}")
+    elif k == "multi_request":
+        for cn, res in allocated.items():
+            for i, c in enumerate(sc["counts"]):
+                got = sum(r["request"] == f"r{i}" for r in res)
+                if got != c:
+                    bad.append(f"{cn}: request r{i} got {got} devices, wanted {c}")
+            if len({r["device"] for r in res}) != len(res):
+                bad.append(f"{cn}: a device was handed out twice")
+    elif k == "cel_attr":
+        for cn, res in allocated.items():
+            for r in res:
+                if not gpu_matches(sc, (r["device"], lv.root(r), None, None)):
+                    bad.append(f"{cn}: {r['device']}@{lv.root(r)} does not satisfy the selector")
+    elif k == "claim_template":
+        if len(claims) != sc["pods"]:
+            bad.append(f"expected {sc['pods']} generated claims, found {len(claims)}")
+        devs = [(r["pool"], r["device"]) for res in allocated.values() for r in res]
+        if len(devs) != len(set(devs)):
+            bad.append("two generated claims got the same GPU")
+    elif k == "shared_claim":
+        if len(claims) != 1:
+            bad.append(f"pods resolved to {len(claims)} claims, expected 1 shared claim")
+        if sc["mode"] == "pods":
+            nodes = {p["spec"].get("nodeName") for p in lv.pods.values()}
+            if len(nodes) != 1:
+                bad.append(f"sharing pods landed on different nodes {sorted(map(str, nodes))}")
+            for cn in allocated:
+                rf = (lv.claims[cn].get("status") or {}).get("reservedFor") or []
+                if len(rf) != 2:
+                    bad.append(f"{cn}: reservedFor has {len(rf)} pods, expected 2")
+    elif k == "opaque_config":
+        want = {"ts": {"SHARING_STRATEGY": "TimeSlicing", "TIMESLICE_INTERVAL": "Long"},
+                "sp": {"SHARING_STRATEGY": "SpacePartitioning", "PARTITION_COUNT": "10"}}
+        for p in pods:
+            pn = p["metadata"]["name"]
+            if lv.phase(pn) != "Running":
+                continue
+            env = lv.env(pn, "c")
+            for res in allocated.values():
+                for r in res:
+                    for key, val in want.get(r["request"], {}).items():
+                        got = env.get(f"{env_key(r['device'])}_{key}")
+                        if got != val:
+                            bad.append(f"{pn}: {r['device']} ({r['request']}) {key}={got}, expected {val}")
+    return bad
+
+
+def run_core(sc, topo, nm, keep=False):
+    """Phase 1 group A: apply claims/templates/pods, wait, then verify allocation, pod state and injected env."""
+    exp = expect(sc, topo)
+    objs = build_core(sc, topo)
+    pods = [o for o in objs if o["kind"] == "Pod"]
+    names = [p["metadata"]["name"] for p in pods]
+    cleanup_test_objects()
+    kapply(objs)
+    deadline = time.time() + (150 if exp["alloc"] else 18)
+    while time.time() < deadline:
+        ph = {p["metadata"]["name"]: p["status"].get("phase") for p in kjson("get", "pods", "-l", "lab=test")["items"]}
+        if sum(ph.get(n) == "Running" for n in names) >= exp["running"] and exp["running"]:
+            break
+        time.sleep(2)
+    lv = Live(nm)
+    rows, notes, ok = [], [], True
+    claims = {}
+    for p in pods:
+        pn = p["metadata"]["name"]
+        want_devs = set()
+        for ref in p["spec"]["resourceClaims"]:
+            cn = lv.claim_name(pn, ref)
+            res = lv.results(cn) if cn else []
+            if cn:
+                claims[cn] = res
+            want_devs |= {r["device"] for r in res}
+            if not res:
+                rows.append(f"{pn}: {lv.phase(pn)}  claim {cn or '?'} not allocated  {lv.why(pn)}")
+                continue
+            node = lv.node(res)
+            rows.append(f"{pn}: {lv.phase(pn)} on {node} (claim {cn}): "
+                        + ", ".join(f"{r['request']}={r['device']}@{lv.root(r)}" for r in res))
+            if exp["nodes"] and node not in exp["nodes"]:
+                ok = False; notes.append(f"{cn}: node {node} not in expected {sorted(exp['nodes'])}")
+        if lv.phase(pn) == "Running":     # CDI injection: every container must see exactly the claim's GPUs
+            ctrs = [c["name"] for c in p["spec"].get("initContainers", []) + p["spec"]["containers"]]
+            for c in ctrs:
+                got = {v for v in lv.env(pn, c).values() if v.startswith("gpu-")}
+                if got != want_devs:
+                    ok = False; notes.append(f"{pn}/{c}: env shows {sorted(got)}, allocated {sorted(want_devs)}")
+    n_alloc = sum(bool(r) for r in claims.values())
+    n_run = sum(lv.phase(n) == "Running" for n in names)
+    if n_alloc != exp["alloc"]:
+        ok = False; notes.append(f"allocated {n_alloc} claims, expected {exp['alloc']}")
+    if n_run != exp["running"]:
+        ok = False; notes.append(f"running pods {n_run}, expected {exp['running']}")
+    bad = core_checks(sc, topo, lv, pods, claims)
+    ok = ok and not bad
+    notes += bad
+    if not keep:
+        cleanup_test_objects()
+    return dict(id=sc["id"], title=sc["title"], ok=ok,
+                expected=f"{exp['alloc']}/{exp['claims']} allocated, {exp['running']} running",
+                got=f"{n_alloc}/{exp['claims']} allocated, {n_run} running", rows=rows, notes=notes)
+
+
 def run_scenario(sc, topo, nm, keep=False):
     if sc["kind"] == "fragmentation":
         return run_fragmentation(sc, topo, nm, keep)
+    if sc["kind"] in CORE_KINDS:
+        return run_core(sc, topo, nm, keep)
     inv = {v: k for k, v in nm.items()}
     exp = expect(sc, topo)
     claims = build_claims(sc, topo)

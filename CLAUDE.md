@@ -50,6 +50,19 @@ Put this file in `~/dra-lab/` next to `topo.py`, `topology.yaml`, `scenarios.yam
 | F1 | Fragmentation: hold 2 GPUs on n1 :00, then 2 GPUs + NIC pinned to n1 | Allocated on the 2 remaining :00 GPUs. Pinned by `target_node`, so it tests the allocator only, not node choice. |
 | F2 | Fragmentation: hold 3 GPUs on n1 :00 and n2 :00, then 2 GPUs + NIC | Pending. No root has 2 free GPUs and a NIC. |
 
+Phase 1 capability matrix, group A (core claim shapes; `run_core` in `topo.py`, one Python kind per feature). All 10 passed live on 2026-11-03 (`results-20261103-160115`):
+
+| ID | Kind | What | Expected |
+|---|---|---|---|
+| A1/A2 | `alloc_all` | `allocationMode: All`, pinned to n2 / any node | Every GPU of that node |
+| A3 | `multi_request` | Two requests (1 + 2 GPUs) in one claim | 3 distinct GPUs, one node |
+| A4/A5 | `cel_attr` | CEL on `index == 3` / on `pcieRoot == pci0000:90` | Only matching devices (A5: n3 gpu-3 only) |
+| A6 | `claim_template` | ResourceClaimTemplate, 2 pods | 2 generated claims, disjoint GPUs |
+| A7/A8/A9 | `shared_claim` | One claim shared by 2 containers / 2 pods / init + main container | Same GPU visible everywhere; A8 pods on one node, `reservedFor` = 2 |
+| A10 | `opaque_config` | GpuConfig: TimeSlicing(Long) + SpacePartitioning(10) | The driver injects the matching `GPU_DEVICE_*_SHARING_STRATEGY` env |
+
+Every group A check also confirms that each container's `GPU_DEVICE_*` env equals the claim's allocated devices. Groups B (advanced on-by-default features) and C (negative cases) are next; group D (alpha gates) is deferred.
+
 - **Parked until a driver patch** (the driver cannot express them): scenario 1 (NVLink domain) and scenario 4 (mixed generation / model / memory tiers). A patch would add NVLink, model, memory and NUMA attributes through a topology file.
 - Capacity claims must request compute in proportion to memory (16Gi -> "20", 48Gi -> "60"). Otherwise a memory-only request defaults to full compute and consumes the whole GPU.
 
