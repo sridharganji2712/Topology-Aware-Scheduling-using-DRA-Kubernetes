@@ -47,6 +47,8 @@ Put this file in `~/dra-lab/` next to `topo.py`, `topology.yaml`, `scenarios.yam
 | S3a/b/c | Partition claims (CEL 8-24Gi); 1 / 4 / 9 claims | S3c: 8 allocated, 1 Pending. |
 | S3d | 2 x 16Gi share one GPU (consumable capacity) | Both allocated on the same device. |
 | S3e | 2 x 48Gi | Only one fits on an 80Gi GPU. |
+| F1 | Fragmentation: hold 2 GPUs on n1 :00, then 2 GPUs + NIC pinned to n1 | Allocated on the 2 remaining :00 GPUs. Pinned by `target_node`, so it tests the allocator only, not node choice. |
+| F2 | Fragmentation: hold 3 GPUs on n1 :00 and n2 :00, then 2 GPUs + NIC | Pending. No root has 2 free GPUs and a NIC. |
 
 - **Parked until a driver patch** (the driver cannot express them): scenario 1 (NVLink domain) and scenario 4 (mixed generation / model / memory tiers). A patch would add NVLink, model, memory and NUMA attributes through a topology file.
 - Capacity claims must request compute in proportion to memory (16Gi -> "20", 48Gi -> "60"). Otherwise a memory-only request defaults to full compute and consumes the whole GPU.
@@ -67,7 +69,7 @@ Run each step, show the output, and stop at the first failure. Diagnose before r
 3. **Cluster up**: `python3 topo.py up`. It ends with `OK: N devices published and match topology.yaml`.
 4. **Check**: `python3 topo.py status`.
    - ResourceSlices must say MATCH.
-   - Driver pods must be Running (10 expected with the default topology).
+   - Driver pods must be Running (8 expected with the default topology: 5 GPU releases + 3 NIC releases, since n4 and n5 have no NIC).
 5. **Manual claim**
    - `python3 topo.py show S5b > /tmp/s5b.yaml`, then `kubectl --context kind-dra-lab apply -f /tmp/s5b.yaml`.
    - Create a pod that uses it (`pod_obj` in `topo.py` is the template). Inspect the allocation:
@@ -78,14 +80,18 @@ Run each step, show the output, and stop at the first failure. Diagnose before r
 7. **Edit the topology and re-test**: change `topology.yaml`, run `python3 topo.py apply` (Helm upgrade, no cluster rebuild), then `python3 topo.py test`. Adding or removing nodes needs `python3 topo.py up --recreate`.
 8. **Teardown**: `python3 topo.py down`.
 
-## 7. Things NOT verified yet (the first real run will show them)
-Nothing here has been run against a live cluster. Check these first if something fails:
-- The CEL memory-range expression for S3a-c: `device.capacity["<driver>"].memory.compareTo(quantity("8Gi")) >= 0`.
-- Whether `helm upgrade --wait` works with two releases per node (GPU + NIC) and a shared `dra-example-driver` namespace.
-- The kind node image digest for `v1.37.0` (pinned in `topo.py` as `NODE_IMAGE`).
-- The env-injection check: it expects `GPU_DEVICE_*=gpu-...` lines in the pod logs. If the format differs, look at `kubectl logs` and adjust the regex in `run_scenario`.
+## 7. Verification status
+Verified live on 2026-11-03 (run `results-20261103-141702`: 10/10 PASS; F1/F2 in `results-20261103-150710`):
+- The CEL memory-range expression for S3a-c works.
+- `helm upgrade --wait` works with two releases per node (GPU + NIC) in the shared `dra-example-driver` namespace.
+- The pinned kind node image digest for `v1.37.0` works.
+- The env-injection regex (`GPU_DEVICE_*=gpu-...`) matches the driver's output.
+
+Still limited:
 - On NICs, only allocation and pod Running are checked (the NIC rate env vars appear only when bandwidth is requested).
-- Offline validated: Python syntax, the expected-result model, and all generated claims, DeviceClasses and pods against the Kubernetes v1.37 schemas.
+- `run_fragmentation` does not run the env-injection check.
+- S5x placement varies run to run: 3 of 5 repeats split roots on n1, 2 landed on one root on n2, and 1 earlier run spread across 3 roots on n3.
+- Live feature gates (read from apiserver metrics): DRA admin access, prioritized list, device taints and taint rules, extended resource, device status, partitionable devices, consumable capacity, binding conditions and health status are ON. `DRAWorkloadResourceClaims`, `GenericWorkload`, `DRANodeAllocatableResources`, `DRAListTypeAttributes` and `DRAFractionalCapacityRange` are OFF.
 
 ## 8. Troubleshooting
 - `Docker is not running`: start Docker Desktop and enable WSL integration.
