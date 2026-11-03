@@ -1,0 +1,107 @@
+# DRA Virtual Topology Lab: Claude Code brief
+
+Put this file in `~/dra-lab/` next to `topo.py`, `topology.yaml`, `scenarios.yaml` and `bootstrap.sh`. Claude Code loads `CLAUDE.md` automatically when started in that folder (`cd ~/dra-lab && claude`).
+
+## 1. Who and why
+- Owner: Ganji Sridhar Babu, M.Tech CSE, NIT Karnataka (advisor Prof. Annappa B.). CS754 Major Project.
+- Thesis: **Topology-aware pod scheduling in Kubernetes via DRA ResourceClaim generation and scoring.**
+  - Contribution: a *Claim Generator* (task -> topology-aware ResourceClaim) plus a *Scoring/Ranking* module on top of upstream DRA.
+- This lab tests **upstream Kubernetes DRA with the real `kubernetes-sigs/dra-example-driver`** (not NVIDIA, not KWOK) on a virtual, laptop-run topology.
+- Working rules for the assistant:
+  - Research on the internet and check pros and cons before answering. Do not answer from instinct.
+  - Confirm a design with the user before broad coding. Deliver in small chunks, step by step, bottom-line first.
+  - Never claim a test passed unless you ran it and saw the output.
+
+## 2. Environment (already true on the user's laptop)
+- Windows laptop, 16 GB RAM, WSL2 Ubuntu (user `sridhar`), Docker Desktop with WSL integration. `.wslconfig`: 10 GB RAM, 8 CPUs, 4 GB swap.
+- Tools are installed by `./bootstrap.sh`: kind v0.33.0, kubectl v1.37.0, helm v3.18.6, and the driver image `local/dra-example-driver:lab` built from the upstream repo clone.
+- Cluster: kind `dra-lab`, 1 control plane plus 5 workers, node image `kindest/node:v1.37.0`.
+  - DRA is GA. Partitionable devices and consumable capacity are default-on in this version, so no feature gates are set.
+- Six kind containers is heavy. Close other heavy apps. If the machine thrashes, remove nodes from `topology.yaml` and run `python3 topo.py up --recreate`.
+
+## 3. What the lab does (no driver patch)
+- `topology.yaml` is the only file the user edits. Each node gets two Helm releases of the real driver:
+  - `gpu-<node>` (`deviceProfile: gpu`, driver `gpu-<node>.example.com`)
+  - `nic-<node>` (`deviceProfile: net`, driver `nic-<node>.example.com`)
+  - Each release is pinned to its node with the label `lab-node=<node>`.
+- Default topology:
+
+| Node | Mode | Devices |
+|---|---|---|
+| n1 | plain | 8 GPUs on roots :00 and :80 (even on :00, odd on :80), 1 NIC on :00 |
+| n2 | plain | 4 GPUs on :00, 1 NIC on :00 |
+| n3 | plain | 4 GPUs on :00 :10 :80 :90, NICs on :80 and :90 |
+| n4 | partitioned | 2 GPUs x 4 partitions of 20Gi (plus `gpu-i-full`) |
+| n5 | shareable | 1 GPU, consumable capacity |
+
+- Fixed by the unpatched driver: GPU = 80Gi memory / compute 100, model `LATEST-GPU-MODEL`, no NUMA or NVLink attribute. The only topology attribute is `resource.kubernetes.io/pcieRoot`.
+- DeviceClasses created by `topo.py`: `topo-gpu` (plain nodes), `topo-nic`, `topo-part` (partitioned), `topo-share` (shareable).
+
+## 4. Scenarios (from the "Scenarios of Benefit" slide)
+
+| ID | What | Expected |
+|---|---|---|
+| S5a/b/c | 1, 2, 4 GPUs + 1 NIC with `matchAttribute: pcieRoot` | Allocated. n1 or n2 for 2 and 4 GPUs; n3 also works for 1 GPU. |
+| S5d | 5 GPUs + NIC on one root | Pending. No root has 5 GPUs. |
+| S5x | BASELINE: 2 GPUs + NIC with no constraint | Allocated, but may span roots. Informational only. |
+| S3a/b/c | Partition claims (CEL 8-24Gi); 1 / 4 / 9 claims | S3c: 8 allocated, 1 Pending. |
+| S3d | 2 x 16Gi share one GPU (consumable capacity) | Both allocated on the same device. |
+| S3e | 2 x 48Gi | Only one fits on an 80Gi GPU. |
+
+- **Parked until a driver patch** (the driver cannot express them): scenario 1 (NVLink domain) and scenario 4 (mixed generation / model / memory tiers). A patch would add NVLink, model, memory and NUMA attributes through a topology file.
+- Capacity claims must request compute in proportion to memory (16Gi -> "20", 48Gi -> "60"). Otherwise a memory-only request defaults to full compute and consumes the whole GPU.
+
+## 5. Files
+- `topo.py`: all commands (plan, selftest, up, apply, status, show, test, down). The expected results are computed from `topology.yaml` in code.
+- `topology.yaml`, `scenarios.yaml`: inputs.
+- `bootstrap.sh`: one-time tool and image setup.
+- Generated: `build/` (values files, kind config) and `results/` (`.md` and `.json` per test run).
+
+## 6. Run order (give Claude Code these steps)
+Run each step, show the output, and stop at the first failure. Diagnose before retrying.
+
+1. **Offline sanity**
+   - `python3 topo.py selftest` must end with `selftest: all good`.
+   - `python3 topo.py plan` prints the devices and the expected results.
+2. **Bootstrap**: `./bootstrap.sh`. Expect it to end with `bootstrap complete`. Slow part: building the driver image.
+3. **Cluster up**: `python3 topo.py up`. It ends with `OK: N devices published and match topology.yaml`.
+4. **Check**: `python3 topo.py status`.
+   - ResourceSlices must say MATCH.
+   - Driver pods must be Running (10 expected with the default topology).
+5. **Manual claim**
+   - `python3 topo.py show S5b > /tmp/s5b.yaml`, then `kubectl --context kind-dra-lab apply -f /tmp/s5b.yaml`.
+   - Create a pod that uses it (`pod_obj` in `topo.py` is the template). Inspect the allocation:
+     `kubectl --context kind-dra-lab get resourceclaim -o yaml`
+6. **Full test**: `python3 topo.py test` (or `test S5b S3c` for a subset; add `--keep` to leave the last objects in place).
+   - Results are in `results/results-<timestamp>.md`.
+   - Report a table of PASS/FAIL per scenario with the chosen node, devices and roots.
+7. **Edit the topology and re-test**: change `topology.yaml`, run `python3 topo.py apply` (Helm upgrade, no cluster rebuild), then `python3 topo.py test`. Adding or removing nodes needs `python3 topo.py up --recreate`.
+8. **Teardown**: `python3 topo.py down`.
+
+## 7. Things NOT verified yet (the first real run will show them)
+Nothing here has been run against a live cluster. Check these first if something fails:
+- The CEL memory-range expression for S3a-c: `device.capacity["<driver>"].memory.compareTo(quantity("8Gi")) >= 0`.
+- Whether `helm upgrade --wait` works with two releases per node (GPU + NIC) and a shared `dra-example-driver` namespace.
+- The kind node image digest for `v1.37.0` (pinned in `topo.py` as `NODE_IMAGE`).
+- The env-injection check: it expects `GPU_DEVICE_*=gpu-...` lines in the pod logs. If the format differs, look at `kubectl logs` and adjust the regex in `run_scenario`.
+- On NICs, only allocation and pod Running are checked (the NIC rate env vars appear only when bandwidth is requested).
+- Offline validated: Python syntax, the expected-result model, and all generated claims, DeviceClasses and pods against the Kubernetes v1.37 schemas.
+
+## 8. Troubleshooting
+- `Docker is not running`: start Docker Desktop and enable WSL integration.
+- Driver pod `ImagePullBackOff`: the image was not loaded into kind. Run `kind load docker-image local/dra-example-driver:lab --name dra-lab`.
+- Slices do not match: `kubectl --context kind-dra-lab -n dra-example-driver logs ds/gpu-n1-dra-example-driver --all-containers` (or list pods with `get pods` first).
+- Claim stays Pending when it should allocate: `kubectl --context kind-dra-lab describe pod p-<claim>`, and check the scheduler's message and the DeviceClass CEL.
+- Windows line endings in copied files: `sed -i 's/\r$//' *`.
+- Out of memory: reduce nodes, or raise `.wslconfig` memory.
+
+## 9. Next phase (design first, do NOT code until the user confirms)
+The immediate next step is a **claim-generator black box**: a task description goes in, a suitable ResourceClaim comes out.
+- Input: a task spec (number of GPUs, memory per GPU, needs fast network or NIC, tolerates sharing or slicing, and so on).
+- Output: a ResourceClaim (and DeviceClass or CEL) in the shapes used by the scenarios above:
+  - multi-GPU + NIC -> two requests plus a `matchAttribute: pcieRoot` constraint
+  - small inference -> a partition-range CEL claim
+  - tiny jobs -> a consumable-capacity claim with proportional compute
+- It reads the live ResourceSlices to know which attributes and drivers exist, and builds per-driver CEL (OR chains guarded by `device.driver == D &&`, since capacity and attribute domains are driver-specific).
+- Then a scorer that ranks feasible allocations (for example fewer roots, least fragmentation, tightest slice). KEP-5732 covers node-level topology and defers its DRA part, so this thesis work is complementary.
+- Propose the design as short bullets and wait for approval before building.

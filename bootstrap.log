@@ -1,0 +1,115 @@
+kind v0.33.0 go1.26.7 linux/amd64
+Client Version: v1.37.1
+Kustomize Version: v5.8.1
+v3.18.6+gb76a950
+driver source: ffdb2a3 Mon Nov 2 16:47:53 2026 +0000
+# Native single-arch build for the host platform.
+Building image for single platform: linux/amd64
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --pull --tag local/dra-example-driver:lab --build-arg GO_VERSION="1.26.8" --build-arg BASE_IMAGE="docker.io/ubuntu:22.04" --build-arg VERSION="lab" -f /home/sridhar/dra-lab/dra-example-driver/deployments/container/Dockerfile /home/sridhar/dra-lab/dra-example-driver
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.54kB 0.0s done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/golang:1.26.8
+#2 DONE 2.3s
+
+#3 [internal] load metadata for docker.io/library/ubuntu:22.04
+#3 DONE 3.5s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [build 1/5] FROM docker.io/library/golang:1.26.8@sha256:eb36c1664dd974cde625f736e02c204383deebe03977365caaec5bf49f794348
+#5 resolve docker.io/library/golang:1.26.8@sha256:eb36c1664dd974cde625f736e02c204383deebe03977365caaec5bf49f794348 0.0s done
+#5 DONE 0.0s
+
+#6 [stage-1 1/4] FROM docker.io/library/ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
+#6 resolve docker.io/library/ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11 0.0s done
+#6 ...
+
+#7 [internal] load build context
+#7 transferring context: 1.70MB 0.1s done
+#7 DONE 0.1s
+
+#8 [build 2/5] WORKDIR /build
+#8 CACHED
+
+#9 [build 3/5] COPY . .
+#9 DONE 0.1s
+
+#6 [stage-1 1/4] FROM docker.io/library/ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 0B / 29.75MB 0.2s
+#6 ...
+
+#10 [build 4/5] RUN mkdir /artifacts
+#10 DONE 0.9s
+
+#6 [stage-1 1/4] FROM docker.io/library/ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 2.10MB / 29.75MB 1.2s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 4.19MB / 29.75MB 1.5s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 6.29MB / 29.75MB 1.7s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 9.44MB / 29.75MB 2.0s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 11.53MB / 29.75MB 2.1s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 13.63MB / 29.75MB 2.3s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 16.78MB / 29.75MB 2.6s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 18.87MB / 29.75MB 2.7s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 20.97MB / 29.75MB 2.9s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 23.07MB / 29.75MB 3.0s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 26.21MB / 29.75MB 3.3s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 28.31MB / 29.75MB 3.5s
+#6 sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 29.75MB / 29.75MB 3.6s done
+#6 extracting sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f
+#6 extracting sha256:0626d3cc316c9fea3d4891e2ec19b8f371fe22ffb915622f6072a2ee2ca9017f 0.9s done
+#6 DONE 4.6s
+
+#11 [build 5/5] RUN --mount=type=cache,target=/root/.cache/go-build     --mount=type=cache,target=/go/pkg/mod     make PREFIX=/artifacts cmds
+#11 0.286 CGO_LDFLAGS_ALLOW='-Wl,--unresolved-symbols=ignore-in-object-files' GOOS=linux \
+#11 0.286 	go build -ldflags "-s -w -X main.version=" -o /artifacts/dra-example-controller sigs.k8s.io/dra-example-driver/cmd/dra-example-controller
+#11 0.394 go: downloading k8s.io/apimachinery v0.37.2
+#11 0.394 go: downloading k8s.io/client-go v0.37.2
+#11 0.394 go: downloading k8s.io/api v0.37.2
+#11 0.452 go: downloading github.com/go-logr/logr v1.4.4
+#11 3.839 go: downloading k8s.io/apiextensions-apiserver v0.37.1
+#11 4.183 go: downloading golang.org/x/net v0.60.0
+#11 4.184 go: downloading golang.org/x/term v0.47.0
+#11 4.184 go: downloading golang.org/x/sync v0.24.0
+#11 4.195 go: downloading golang.org/x/sys v0.49.0
+#11 4.888 go: downloading golang.org/x/text v0.43.0
+#11 36.08 CGO_LDFLAGS_ALLOW='-Wl,--unresolved-symbols=ignore-in-object-files' GOOS=linux \
+#11 36.08 	go build -ldflags "-s -w -X main.version=" -o /artifacts/dra-example-kubeletplugin sigs.k8s.io/dra-example-driver/cmd/dra-example-kubeletplugin
+#11 36.10 go: downloading google.golang.org/grpc v1.85.0
+#11 36.10 go: downloading k8s.io/dynamic-resource-allocation v0.37.2
+#11 58.96 go: downloading k8s.io/kubelet v0.37.2
+#11 59.14 go: downloading k8s.io/component-base v0.37.2
+#11 59.72 go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1
+#11 59.73 go: downloading go.opentelemetry.io/otel/trace v1.45.0
+#11 59.88 go: downloading go.opentelemetry.io/otel v1.45.0
+#11 68.94 CGO_LDFLAGS_ALLOW='-Wl,--unresolved-symbols=ignore-in-object-files' GOOS=linux \
+#11 68.94 	go build -ldflags "-s -w -X main.version=" -o /artifacts/dra-example-webhook sigs.k8s.io/dra-example-driver/cmd/dra-example-webhook
+#11 DONE 70.7s
+
+#12 [stage-1 2/4] COPY --from=build /artifacts/dra-example-kubeletplugin /usr/bin/dra-example-kubeletplugin
+#12 DONE 0.3s
+
+#13 [stage-1 3/4] COPY --from=build /artifacts/dra-example-controller    /usr/bin/dra-example-controller
+#13 DONE 0.2s
+
+#14 [stage-1 4/4] COPY --from=build /artifacts/dra-example-webhook       /usr/bin/dra-example-webhook
+#14 DONE 0.2s
+
+#15 exporting to image
+#15 exporting layers
+#15 exporting layers 1.6s done
+#15 exporting manifest sha256:6ae1fd890aaeeb3a4304214b4a846355b64fe919599bd734156fb42eb8a44449 0.0s done
+#15 exporting config sha256:0e099a89d7889fe883477260a1920df851042280cba880a4fef20225ff14f312 0.0s done
+#15 exporting attestation manifest sha256:27f8189e8a046e64da740f9ae72f7ec9b7066b840caf6763db507fde262a6d3e 0.0s done
+#15 exporting manifest list sha256:9204743e3618d4688996ef3eecaddfb587d87ae63d401faf310116543a96aa79 0.0s done
+#15 naming to docker.io/local/dra-example-driver:lab done
+#15 unpacking to docker.io/local/dra-example-driver:lab
+#15 unpacking to docker.io/local/dra-example-driver:lab 0.6s done
+#15 DONE 2.4s
+driver image OK: local/dra-example-driver:lab
+bootstrap complete -> next: python3 topo.py plan

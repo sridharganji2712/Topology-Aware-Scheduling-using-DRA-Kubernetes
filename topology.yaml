@@ -1,0 +1,29 @@
+# THE FILE YOU EDIT.  Workflow:
+#   python3 topo.py plan     offline preview: devices + what each scenario SHOULD give
+#   python3 topo.py apply    push GPU/NIC changes into the running cluster (Helm upgrade)
+#   python3 topo.py test     run the scenarios and compare against the preview
+# Adding or removing NODES needs a new cluster:  python3 topo.py up --recreate
+#
+# gpus.count       number of mock GPUs on the node
+# gpus.pcieRoots   round-robin: gpu-i sits on pcieRoots[i % len(pcieRoots)]
+# gpus.partitions  N>0: every GPU is also published as N equal partitions plus a "full" device
+# gpus.shareable   true: GPUs accept consumable-capacity requests (many claims share a GPU)
+#                  (partitions and shareable cannot be combined in this lab)
+# nics.count / nics.pcieRoots   mock NICs: a second device type that also publishes pcieRoot
+#
+# Fixed by the unpatched driver: every GPU is 80Gi / compute 100, model LATEST-GPU-MODEL,
+# no NUMA or NVLink attribute (those need the driver patch - scenarios 1 and 4 are parked).
+nodes:
+  n1:   # training box: 8 GPUs over 2 roots (even GPUs on :00, odd on :80), NIC on :00
+    gpus: {count: 8, pcieRoots: ["pci0000:00", "pci0000:80"]}
+    nics: {count: 1, pcieRoots: ["pci0000:00"]}
+  n2:   # dense box: 4 GPUs and a NIC all under one root
+    gpus: {count: 4, pcieRoots: ["pci0000:00"]}
+    nics: {count: 1, pcieRoots: ["pci0000:00"]}
+  n3:   # spread box: 4 GPUs on 4 roots; 2 NICs sitting on roots :80 and :90
+    gpus: {count: 4, pcieRoots: ["pci0000:00", "pci0000:10", "pci0000:80", "pci0000:90"]}
+    nics: {count: 2, pcieRoots: ["pci0000:80", "pci0000:90"]}
+  n4:   # inference box: 2 GPUs, each split into 4 x 20Gi partitions
+    gpus: {count: 2, pcieRoots: ["pci0000:00"], partitions: 4}
+  n5:   # shared box: ONE 80Gi GPU that many small claims can share
+    gpus: {count: 1, pcieRoots: ["pci0000:00"], shareable: true}

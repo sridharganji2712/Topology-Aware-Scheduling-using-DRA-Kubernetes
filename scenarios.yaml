@@ -1,0 +1,36 @@
+# Scenarios from the "Scenarios of Benefit" slide that the unpatched driver can express.
+# Expected results are COMPUTED from topology.yaml, so edit the topology freely.
+#
+#   kind: gpu_nic          slide scenarios 5 and 2 (NIC stands in for "the memory/IO device")
+#         gpus: G          GPUs and 1 NIC must share one pcieRoot; GPUs only from plain nodes
+#         constrain: false   baseline without the matchAttribute (shows what plain DRA does)
+#   kind: partition_slice  slide scenario 3 via partitions (KEP-4815)
+#         slices, min_gi, max_gi, claims   each claim wants `slices` partitions of min..max Gi
+#   kind: capacity_share   slide scenario 3 via consumable capacity (KEP-5075)
+#         claims_gi: [..]  one claim per entry, all the same size (memory Gi; compute scaled)
+#
+# Parked until the driver patch: scenario 1 (NVLink domain), scenario 4 (model / memory tiers).
+scenarios:
+  - {id: S5a, kind: gpu_nic, title: "1 GPU + NIC on the same PCIe root", gpus: 1}
+  - {id: S5b, kind: gpu_nic, title: "2 GPUs + NIC on the same PCIe root", gpus: 2}
+  - {id: S5c, kind: gpu_nic, title: "4 GPUs + NIC on the same PCIe root", gpus: 4}
+  - {id: S5d, kind: gpu_nic, title: "5 GPUs + NIC on one root (no such root: must stay Pending)", gpus: 5}
+  - {id: S5x, kind: gpu_nic, constrain: false, gpus: 2, title: "BASELINE: 2 GPUs + NIC, NO constraint (plain first-fit DRA)", info_only: true}
+  - id: F1
+    kind: fragmentation
+    title: "Fragmentation: 2 GPUs occupied on n1 :00; target fits on the same root"
+    gpus: 2
+    target_node: n1
+    occupy: [{node: n1, root: pci0000:00, gpus: 2}]
+  - id: F2
+    kind: fragmentation
+    title: "Fragmentation: 3 GPUs occupied on each eligible :00 root; target stays Pending"
+    gpus: 2
+    occupy:
+      - {node: n1, root: pci0000:00, gpus: 3}
+      - {node: n2, root: pci0000:00, gpus: 3}
+  - {id: S3a, kind: partition_slice, title: "right-sized slice: 1 partition of 8-24Gi", slices: 1, min_gi: 8, max_gi: 24, claims: 1}
+  - {id: S3b, kind: partition_slice, title: "4 small jobs, 1 slice each", slices: 1, min_gi: 8, max_gi: 24, claims: 4}
+  - {id: S3c, kind: partition_slice, title: "9 slice claims, only 8 slices exist (1 stays Pending)", slices: 1, min_gi: 8, max_gi: 24, claims: 9}
+  - {id: S3d, kind: capacity_share, title: "2 jobs of 16Gi share one GPU", claims_gi: [16, 16]}
+  - {id: S3e, kind: capacity_share, title: "2 jobs of 48Gi: second cannot fit on the 80Gi GPU", claims_gi: [48, 48]}

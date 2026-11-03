@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""Virtual-topology lab for the REAL kubernetes-sigs/dra-example-driver on kind (no driver patch).
+
+  python3 topo.py plan              offline: devices per node + expected result of every scenario
+  python3 topo.py selftest          offline: sanity-check the expectation model
+  python3 topo.py up [--recreate]   kind cluster + driver releases + DeviceClasses
+  python3 topo.py apply             re-apply topology.yaml to the running cluster
+  python3 topo.py status            nodes, driver pods, live ResourceSlices vs topology.yaml
+  python3 topo.py show S5b          print the generated ResourceClaim (apply it by hand if you like)
+  python3 topo.py test [IDs...]     run scenarios, compare with expectation, write results/
+  python3 topo.py down              delete the cluster
+"""
+import argparse, concurrent.futures as cf, datetime, json, math, os, re, shutil, subprocess, sys, time
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUILD = os.path.join(HERE, "build")
+CLUSTER = "dra-lab"
+CTX = f"kind-{CLUSTER}"
+NS = "dra-example-driver"
+NODE_IMAGE = ("kindest/node:v1.37.0@sha256:"
+              "a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5")
+DRIVER_IMAGE_REPO, DRIVER_IMAGE_TAG = "local/dra-example-driver", "lab"
+PCIE = "resource.kubernetes.io/pcieRoot"
+DEFAULT_ROOTS = ["pci0000:00", "pci0000:80"]
+GPU_MEM_GI, GPU_COMPUTE = 80, 100            # fixed by the unpatched driver
+os.environ["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + os.environ["PATH"]
+
+
+def die(msg):
+    sys.exit(f"ERROR: {msg}")
+
+
+# ---------------------------------------------------------------- topology model (offline)
+class Node:
+    def __init__(self, nid, spec):
+        if not re.fullmatch(r"[a-z][a-z0-9]*", nid):
+            die(f"node id '{nid}': use lowercase letters/digits (it becomes part of a DNS driver name)")
+        g, n = spec.get("gpus") or {}, spec.get("nics") or {}
+        self.id = nid
+        self.n_gpu = int(g.get("count", 0))
+        self.gpu_roots = list(g.get("pcieRoots") or DEFAULT_ROOTS)
+        self.parts = int(g.get("partitions", 0))
+        self.share = bool(g.get("shareable", False))
+        self.n_nic = int(n.get("count", 0))
+        self.nic_roots = list(n.get("pcieRoots") or DEFAULT_ROOTS)
+        if self.n_gpu < 1:
+            die(f"node {nid}: gpus.count must be >= 1")
+        if self.parts and self.share:
+            die(f"node {nid}: partitions and shareable cannot be combined in this lab")
+        if self.parts and GPU_MEM_GI % self.parts:
+            die(f"node {nid}: partitions must divide {GPU_MEM_GI} (got {self.parts})")
+        self.gpu_driver, self.nic_driver = f"gpu-{nid}.example.com", f"nic-{nid}.example.com"
+
+    @property
+    def mode(self):
+        return "partitioned" if self.parts else "shareable" if self.share else "plain"
+
+    def gpus(self):   # what the driver publishes: (device, root, mem_gi, kind)
+        out = []
+        for i in range(self.n_gpu):
+            root = self.gpu_roots[i % len(self.gpu_roots)]
+            if self.parts:
+                out += [(f"gpu-{i}-partition-{j}", root, GPU_MEM_GI // self.parts, "partition") for j in range(self.parts)]
+                out.append((f"gpu-{i}-full", root, GPU_MEM_GI, "full"))
+            else:
+                out.append((f"gpu-{i}", root, GPU_MEM_GI, "shared" if self.share else "plain"))
+        return out
+
+    def nics(self):
+        return [(f"nic-{i}", self.nic_roots[i % len(self.nic_roots)]) for i in range(self.n_nic)]
+
+
+def load_topology(path=None):
+    raw = yaml.safe_load(open(path or os.path.join(HERE, "topology.yaml")))
+    if not raw or not raw.get("nodes"):
+        die("topology.yaml has no nodes")
+    return {nid: Node(nid, spec) for nid, spec in raw["nodes"].items()}
+
+
+def load_scenarios(path=None):
+    return yaml.safe_load(open(path or os.path.join(HERE, "scenarios.yaml")))["scenarios"]
+
+
+def drivers(topo, mode, nic=False):
+    if nic:
+        return [n.nic_driver for n in topo.values() if n.n_nic and n.mode == "plain"]
+    return [n.gpu_driver for n in topo.values() if n.mode == mode]
+
+
+def comp_for(gi):
+    return math.ceil(gi * GPU_COMPUTE / GPU_MEM_GI)
+
+
+def expect(sc, topo):
+    """What a correct allocator should do on an empty cluster: dict(claims, alloc, nodes)."""
+    k = sc["kind"]
+    if k == "gpu_nic":
+        G, feas = sc["gpus"], set()
+        for n in topo.values():
+            if n.mode != "plain" or not n.n_nic:
+                continue
+            if sc.get("constrain", True):
+                for r in {g[1] for g in n.gpus()}:
+                    if sum(g[1] == r for g in n.gpus()) >= G and sum(x[1] == r for x in n.nics()) >= 1:
+                        feas.add(n.id)
+            elif len(n.gpus()) >= G:
+                feas.add(n.id)
+        return dict(claims=1, alloc=1 if feas else 0, nodes=feas)
+    if k == "fragmentation":
+        reserved = {(item["node"], item["root"]): item["gpus"] for item in sc["occupy"]}
+        feas = set()
+        for n in topo.values():
+            if n.mode != "plain" or (sc.get("target_node") and n.id != sc["target_node"]):
+                continue
+            for root in {g[1] for g in n.gpus()}:
+                available = sum(g[1] == root for g in n.gpus()) - reserved.get((n.id, root), 0)
+                if available >= sc["gpus"] and sum(x[1] == root for x in n.nics()) >= 1:
+                    feas.add(n.id)
+        return dict(claims=1, alloc=1 if feas else 0, nodes=feas)
+    if k == "partition_slice":
+        S, per, nodes = sc["slices"], 0, set()
+        for n in topo.values():
+            if n.mode != "partitioned":
+                continue
+            el = [g for g in n.gpus() if g[3] == "partition" and sc["min_gi"] <= g[2] <= sc["max_gi"]]
+            if len(el) >= S:
+                nodes.add(n.id)
+            per += len(el) // S
+        return dict(claims=sc["claims"], alloc=min(sc["claims"], per), nodes=nodes)
+    if k == "capacity_share":
+        gpus = [[n.id, GPU_MEM_GI, GPU_COMPUTE] for n in topo.values() if n.mode == "shareable"
+                for _ in range(n.n_gpu)]
+        placed, nodes = 0, set()
+        for gi in sc["claims_gi"]:
+            for g in gpus:
+                if g[1] >= gi and g[2] >= comp_for(gi):
+                    g[1] -= gi; g[2] -= comp_for(gi); placed += 1; nodes.add(g[0]); break
+        return dict(claims=len(sc["claims_gi"]), alloc=placed, nodes=nodes)
+    die(f"unknown scenario kind {k}")
+
+
+def validate_scenarios(scs):
+    for sc in scs:
+        if sc["kind"] == "partition_slice" and sc["max_gi"] >= GPU_MEM_GI:
+            die(f"{sc['id']}: max_gi must be < {GPU_MEM_GI} (otherwise the 'full' device also matches)")
+        if sc["kind"] == "capacity_share" and any(g > GPU_MEM_GI or g < 1 for g in sc["claims_gi"]):
+            die(f"{sc['id']}: claims_gi must be 1..{GPU_MEM_GI}")
+
+
+# ---------------------------------------------------------------- manifests (offline)
+def cel_mem_range(drvs, lo, hi):
+    ors = [f'(device.driver == "{d}" && device.capacity["{d}"].memory.compareTo(quantity("{lo}Gi")) >= 0 '
+           f'&& device.capacity["{d}"].memory.compareTo(quantity("{hi}Gi")) <= 0)' for d in drvs]
+    return " || ".join(ors) or "false"
+
+
+def device_classes(topo):
+    def dc(name, drvs):
+        expr = "device.driver in [" + ", ".join(f"'{d}'" for d in drvs) + "]" if drvs else "false"
+        return {"apiVersion": "resource.k8s.io/v1", "kind": "DeviceClass", "metadata": {"name": name},
+                "spec": {"selectors": [{"cel": {"expression": expr}}]}}
+    return [dc("topo-gpu", drivers(topo, "plain")), dc("topo-nic", drivers(topo, None, nic=True)),
+            dc("topo-part", drivers(topo, "partitioned")), dc("topo-share", drivers(topo, "shareable"))]
+
+
+def claim_obj(name, requests, constraints=None):
+    d = {"requests": requests}
+    if constraints:
+        d["constraints"] = constraints
+    return {"apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaim",
+            "metadata": {"name": name, "labels": {"lab": "test"}}, "spec": {"devices": d}}
+
+
+def pod_obj(name, claim):
+    return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "labels": {"lab": "test"}},
+            "spec": {"terminationGracePeriodSeconds": 0,
+                     "containers": [{"name": "c", "image": "busybox:1.36", "command": ["sh", "-c", "env; sleep 9999"],
+                                     "resources": {"claims": [{"name": "g"}]}}],
+                     "resourceClaims": [{"name": "g", "resourceClaimName": claim}]}}
+
+
+def build_claims(sc, topo):
+    """-> list of claim manifests for the scenario."""
+    k, base, out = sc["kind"], sc["id"].lower(), []
+    if k in ("gpu_nic", "fragmentation"):
+        reqs = [{"name": "gpus", "exactly": {"deviceClassName": "topo-gpu", "count": sc["gpus"]}},
+                {"name": "nic", "exactly": {"deviceClassName": "topo-nic", "count": 1}}]
+        cons = [{"requests": ["gpus", "nic"], "matchAttribute": PCIE}] if sc.get("constrain", True) else None
+        out.append(claim_obj(f"{base}-0", reqs, cons))
+    elif k == "partition_slice":
+        cel = cel_mem_range(drivers(topo, "partitioned"), sc["min_gi"], sc["max_gi"])
+        for i in range(sc["claims"]):
+            out.append(claim_obj(f"{base}-{i}", [{"name": "slice", "exactly": {
+                "deviceClassName": "topo-part", "count": sc["slices"], "selectors": [{"cel": {"expression": cel}}]}}]))
+    elif k == "capacity_share":
+        for i, gi in enumerate(sc["claims_gi"]):
+            out.append(claim_obj(f"{base}-{i}", [{"name": "share", "exactly": {
+                "deviceClassName": "topo-share",
+                "capacity": {"requests": {"memory": f"{gi}Gi", "compute": str(comp_for(gi))}}}}]))
+    return out
+
+
+# ---------------------------------------------------------------- helm values (offline)
+def release_values(n, nic=False):
+    if nic:
+        v = {"driverName": n.nic_driver, "deviceProfile": "net", "netPublishPCIeRoot": True,
+             "pcieRoots": ",".join(n.nic_roots), "kubeletPlugin": {"numDevices": n.n_nic}}
+    else:
+        v = {"driverName": n.gpu_driver, "deviceProfile": "gpu", "gpuPublishPCIeRoot": True,
+             "pcieRoots": ",".join(n.gpu_roots), "gpuAllowMultipleAllocations": n.share,
+             "kubeletPlugin": {"numDevices": n.n_gpu, "gpuPartitions": n.parts}}
+    v["kubeletPlugin"].update({"deviceHealth": False, "nodeSelector": {"lab-node": n.id}})
+    v["image"] = {"repository": DRIVER_IMAGE_REPO, "tag": DRIVER_IMAGE_TAG, "pullPolicy": "IfNotPresent"}
+    return v
+
+
+def expected_slices(topo, nodename):
+    """{(driver, device): (node_name, root)} the plugins should publish."""
+    out = {}
+    for n in topo.values():
+        for dev, root, _, _ in n.gpus():
+            out[(n.gpu_driver, dev)] = (nodename.get(n.id), root)
+        for dev, root in n.nics():
+            out[(n.nic_driver, dev)] = (nodename.get(n.id), root)
+    return out
+
+
+# ---------------------------------------------------------------- shell helpers
+def sh(cmd, inp=None, check=True, timeout=None):
+    r = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode:
+        die(f"{' '.join(cmd[:6])} ...\n{r.stdout}{r.stderr}")
+    return r
+
+
+def kc(*a, **kw):
+    return sh(["kubectl", "--context", CTX, *a], **kw).stdout
+
+
+def kjson(*a):
+    return json.loads(kc(*a, "-o", "json"))
+
+
+def kapply(objs):
+    kc("apply", "-f", "-", inp=json.dumps({"apiVersion": "v1", "kind": "List", "items": objs}))
+
+
+def need_tools(*t):
+    miss = [x for x in t if not shutil.which(x)]
+    if miss:
+        die(f"missing {', '.join(miss)} - run ./bootstrap.sh first")
+
+
+def cluster_exists():
+    return CLUSTER in sh(["kind", "get", "clusters"], check=False).stdout.split()
+
+
+def node_map():
+    """lab id -> k8s node name, from the lab-node label."""
+    m = {}
+    for it in kjson("get", "nodes")["items"]:
+        lid = it["metadata"]["labels"].get("lab-node")
+        if lid:
+            m[lid] = it["metadata"]["name"]
+    return m
+
+
+def qgi(v):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(Ti|Gi|Mi|Ki)?", str(v))
+    if not m:
+        return None
+    mult = {None: 1 / 2**30, "Ki": 1 / 2**20, "Mi": 1 / 1024, "Gi": 1, "Ti": 1024}[m.group(2)]
+    return float(m.group(1)) * mult
+
+
+def live_slices():
+    """{(driver, pool, device): {'root':..., 'mem':...}} from the cluster."""
+    idx = {}
+    for s in kjson("get", "resourceslices")["items"]:
+        sp = s["spec"]
+        for d in sp.get("devices", []):
+            mem = (d.get("capacity") or {}).get("memory", {}).get("value")
+            idx[(sp["driver"], sp["pool"]["name"], d["name"])] = {
+                "root": (d.get("attributes") or {}).get(PCIE, {}).get("string"), "mem": qgi(mem) if mem else None}
+    return idx
+
+
+def slice_diff(topo):
+    nm = node_map()
+    want = expected_slices(topo, nm)
+    ours = {n.gpu_driver for n in topo.values()} | {n.nic_driver for n in topo.values()}
+    got = {(d, dev): (pool, v["root"]) for (d, pool, dev), v in live_slices().items() if d in ours}
+    diffs = [f"missing {k} on {w[0]} root={w[1]}" for k, w in want.items() if got.get(k) != w and k not in got]
+    diffs += [f"wrong   {k}: want {want[k]} got {got[k]}" for k in want if k in got and got[k] != want[k]]
+    diffs += [f"extra   {k} {got[k]}" for k in got if k not in want]
+    return diffs
+
+
+# ---------------------------------------------------------------- commands
+def cmd_plan(a):
+    topo, scs = load_topology(), load_scenarios()
+    validate_scenarios(scs)
+    print("VIRTUAL TOPOLOGY (what the unpatched driver will publish)\n")
+    for n in topo.values():
+        roots = {}
+        for dev, root, mem, kind in n.gpus():
+            if kind != "full":
+                roots.setdefault(root, []).append(dev if kind != "partition" else dev.replace("gpu-", "g").replace("-partition-", "p"))
+        extra = f"  [{n.mode}{', '+str(n.parts)+' partitions/GPU' if n.parts else ''}]"
+        print(f"  {n.id}: {n.n_gpu} GPU{extra}")
+        for r, devs in roots.items():
+            print(f"       {r}: {' '.join(devs)}")
+        for dev, r in n.nics():
+            print(f"       {r}: {dev} (NIC)")
+    print("\nEXPECTED RESULTS (an ideal allocator on an empty cluster)\n")
+    for sc in scs:
+        e = expect(sc, topo)
+        where = "on " + "/".join(sorted(e["nodes"])) if e["nodes"] else "nowhere"
+        print(f"  {sc['id']:<4} {sc['title']}\n       -> {e['alloc']}/{e['claims']} claims allocated, {where}")
+    print("\nParked (need a driver patch): scenario 1 NVLink domain, scenario 4 model/memory tiers")
+
+
+def cmd_selftest(a):
+    default = {"nodes": {
+        "n1": {"gpus": {"count": 8, "pcieRoots": ["pci0000:00", "pci0000:80"]}, "nics": {"count": 1, "pcieRoots": ["pci0000:00"]}},
+        "n2": {"gpus": {"count": 4, "pcieRoots": ["pci0000:00"]}, "nics": {"count": 1, "pcieRoots": ["pci0000:00"]}},
+        "n3": {"gpus": {"count": 4, "pcieRoots": ["pci0000:00", "pci0000:10", "pci0000:80", "pci0000:90"]},
+               "nics": {"count": 2, "pcieRoots": ["pci0000:80", "pci0000:90"]}},
+        "n4": {"gpus": {"count": 2, "pcieRoots": ["pci0000:00"], "partitions": 4}},
+        "n5": {"gpus": {"count": 1, "pcieRoots": ["pci0000:00"], "shareable": True}}}}
+    topo = {k: Node(k, v) for k, v in default["nodes"].items()}
+    want = {"S5a": (1, 1, {"n1", "n2", "n3"}), "S5b": (1, 1, {"n1", "n2"}), "S5c": (1, 1, {"n1", "n2"}),
+            "S5d": (1, 0, set()), "S5x": (1, 1, {"n1", "n2", "n3"}), "S3a": (1, 1, {"n4"}), "S3b": (4, 4, {"n4"}),
+            "F1": (1, 1, {"n1"}), "F2": (1, 0, set()),
+            "S3c": (9, 8, {"n4"}), "S3d": (2, 2, {"n5"}), "S3e": (2, 1, {"n5"})}
+    scs, bad = load_scenarios(), 0
+    validate_scenarios(scs)
+    for sc in scs:
+        e = expect(sc, topo)
+        got = (e["claims"], e["alloc"], e["nodes"])
+        ok = got == want[sc["id"]]
+        bad += not ok
+        print(f"[{'ok' if ok else 'BAD'}] {sc['id']} {got}" + ("" if ok else f" expected {want[sc['id']]}"))
+        for c in build_claims(sc, topo):
+            assert c["metadata"]["name"].startswith(sc["id"].lower()), c
+    # helm value keys must exist in the chart
+    vp = os.path.join(HERE, "dra-example-driver/deployments/helm/dra-example-driver/values.yaml")
+    if os.path.exists(vp):
+        keys = yaml.safe_load(open(vp))
+        for n in topo.values():
+            for nic in (False, True):
+                for kx, vx in release_values(n, nic).items():
+                    assert kx in keys, f"chart has no value '{kx}'"
+                    if isinstance(vx, dict):
+                        for k2 in vx:
+                            assert k2 in keys[kx], f"chart has no value '{kx}.{k2}'"
+        print("[ok] helm value keys exist in the chart")
+    print("selftest:", "FAILED" if bad else "all good")
+    sys.exit(1 if bad else 0)
+
+
+def helm_install(n, nic, vdir):
+    rel = f"{'nic' if nic else 'gpu'}-{n.id}"
+    vf = os.path.join(vdir, f"values-{rel}.yaml")
+    yaml.safe_dump(release_values(n, nic), open(vf, "w"))
+    chart = os.path.join(HERE, "dra-example-driver/deployments/helm/dra-example-driver")
+    sh(["helm", "--kube-context", CTX, "upgrade", "-i", rel, chart, "-n", NS, "--create-namespace",
+        "-f", vf, "--wait", "--timeout", "4m"])
+    return rel
+
+
+def cmd_apply(a=None):
+    need_tools("kubectl", "helm")
+    topo = load_topology()
+    nm = node_map()
+    for nid in topo:
+        if nid not in nm:
+            die(f"cluster has no node labelled lab-node={nid} (you added a node): python3 topo.py up --recreate")
+    os.makedirs(BUILD, exist_ok=True)
+    want = {f"gpu-{n.id}" for n in topo.values()} | {f"nic-{n.id}" for n in topo.values() if n.n_nic}
+    have = {r["name"] for r in json.loads(sh(["helm", "--kube-context", CTX, "list", "-n", NS, "-o", "json"]).stdout or "[]")}
+    for rel in sorted(have - want):
+        print(f"  removing release {rel}")
+        sh(["helm", "--kube-context", CTX, "uninstall", rel, "-n", NS, "--wait"])
+    jobs = [(n, False) for n in topo.values()] + [(n, True) for n in topo.values() if n.n_nic]
+    print(f"  installing/upgrading {len(jobs)} driver releases ...")
+    with cf.ThreadPoolExecutor(4) as ex:
+        for rel in ex.map(lambda j: helm_install(j[0], j[1], BUILD), jobs):
+            print(f"    {rel} ready")
+    kapply(device_classes(topo))
+    print("  waiting for ResourceSlices to match topology.yaml ...")
+    t0, diffs = time.time(), ["?"]
+    while time.time() - t0 < 150:
+        diffs = slice_diff(topo)
+        if not diffs:
+            break
+        time.sleep(3)
+    if diffs:
+        print("  WARNING slices differ from topology:\n   " + "\n   ".join(diffs[:10]))
+        sys.exit(1)
+    print(f"  OK: {len(expected_slices(topo, nm))} devices published and match topology.yaml")
+
+
+def cmd_up(a):
+    need_tools("docker", "kind", "kubectl", "helm")
+    topo = load_topology()
+    if sh(["docker", "image", "inspect", f"{DRIVER_IMAGE_REPO}:{DRIVER_IMAGE_TAG}"], check=False).returncode:
+        die("driver image missing: run ./bootstrap.sh")
+    if cluster_exists() and a.recreate:
+        sh(["kind", "delete", "cluster", "--name", CLUSTER])
+    if not cluster_exists():
+        os.makedirs(BUILD, exist_ok=True)
+        cfg = os.path.join(BUILD, "kind.yaml")
+        yaml.safe_dump({"kind": "Cluster", "apiVersion": "kind.x-k8s.io/v1alpha4",
+                        "nodes": [{"role": "control-plane"}] + [{"role": "worker"}] * len(topo)}, open(cfg, "w"))
+        print(f"creating kind cluster '{CLUSTER}' ({len(topo)} workers, Kubernetes v1.37) - takes a few minutes ...")
+        sh(["kind", "create", "cluster", "--name", CLUSTER, "--image", NODE_IMAGE, "--config", cfg, "--wait", "5m"])
+    workers = sorted([i["metadata"]["name"] for i in kjson("get", "nodes", "-l", "!node-role.kubernetes.io/control-plane")["items"]],
+                     key=lambda s: (len(s), s))
+    have = node_map()
+    free = [w for w in workers if w not in have.values()]
+    for nid in topo:
+        if nid not in have:
+            if not free:
+                die("not enough worker nodes for topology.yaml: python3 topo.py up --recreate")
+            kc("label", "node", free[0], f"lab-node={nid}", "--overwrite")
+            free.pop(0)
+    sh(["kind", "load", "docker-image", f"{DRIVER_IMAGE_REPO}:{DRIVER_IMAGE_TAG}", "--name", CLUSTER])
+    if sh(["docker", "image", "inspect", "busybox:1.36"], check=False).returncode:
+        sh(["docker", "pull", "busybox:1.36"], check=False)
+    sh(["kind", "load", "docker-image", "busybox:1.36", "--name", CLUSTER], check=False)
+    if "resource.k8s.io/v1" not in kc("api-versions"):
+        die("resource.k8s.io/v1 is not served by this cluster")
+    cmd_apply()
+    print("\nlab is up -> python3 topo.py test")
+
+
+def cmd_status(a):
+    need_tools("kubectl")
+    topo = load_topology()
+    print(kc("get", "nodes", "-L", "lab-node"))
+    print(kc("-n", NS, "get", "pods", "-o", "wide"))
+    d = slice_diff(topo)
+    print("ResourceSlices vs topology.yaml:", "MATCH" if not d else "\n  " + "\n  ".join(d))
+    print(kc("get", "deviceclass"))
+
+
+def cmd_show(a):
+    topo = load_topology()
+    sc = next((s for s in load_scenarios() if s["id"].lower() == a.id.lower()), None) or die(f"no scenario {a.id}")
+    print("---\n".join(yaml.safe_dump(c, sort_keys=False) for c in device_classes(topo)))
+    for c in build_claims(sc, topo):
+        print("---\n" + yaml.safe_dump(c, sort_keys=False))
+
+
+def cleanup_test_objects():
+    kc("delete", "pod,resourceclaim", "-l", "lab=test", "--wait=true", "--timeout=120s", "--ignore-not-found", check=False)
+
+
+def run_fragmentation(sc, topo, nm, keep=False):
+    inv = {v: k for k, v in nm.items()}
+    exp = expect(sc, topo)
+    cleanup_test_objects()
+    rows, notes, ok = [], [], True
+    live = live_slices()
+    for i, item in enumerate(sc["occupy"]):
+        driver = topo[item["node"]].gpu_driver
+        domain, attribute = PCIE.rsplit("/", 1)
+        expr = (f'device.driver == "{driver}" && '
+            f'device.attributes["{domain}"].{attribute} == "{item["root"]}"')
+        name = f'{sc["id"].lower()}-hold-{i}'
+        claim = claim_obj(name, [{"name": "gpus", "exactly": {"deviceClassName": "topo-gpu", "count": item["gpus"],
+                                                                   "selectors": [{"cel": {"expression": expr}}]}}])
+        kapply([claim, pod_obj("p-" + name, name)])
+        deadline = time.time() + 30
+        pod = {}
+        while time.time() < deadline:
+            pod = kjson("get", "pod", "p-" + name)
+            if pod.get("status", {}).get("phase") == "Running":
+                break
+            time.sleep(2)
+        allocation = (kjson("get", "resourceclaim", name).get("status") or {}).get("allocation")
+        results = allocation.get("devices", {}).get("results", []) if allocation else []
+        roots = {live.get((r["driver"], r["pool"], r["device"]), {}).get("root") for r in results}
+        if pod.get("status", {}).get("phase") != "Running" or len(results) != item["gpus"] or roots != {item["root"]}:
+            ok = False
+            devices = ", ".join(f"{r['device']}@{live.get((r['driver'], r['pool'], r['device']), {}).get('root', '?')}"
+                                 for r in results) or "none"
+            notes.append(f"{name}: phase={pod.get('status', {}).get('phase', 'Pending')}, reserved {len(results)}/"
+                         f"{item['gpus']} GPUs on {devices}; expected {item['node']} {item['root']}")
+        else:
+            devices = ", ".join(r["device"] for r in results)
+            rows.append(f"{name}: Running on {item['node']}: {devices}@{item['root']}")
+
+    target = build_claims(sc, topo)[0]
+    target_name = target["metadata"]["name"]
+    target_pod = pod_obj("p-" + target_name, target_name)
+    if sc.get("target_node"):
+        target_pod["spec"]["nodeSelector"] = {"lab-node": sc["target_node"]}
+    kapply([target, target_pod])
+    deadline = time.time() + (150 if exp["alloc"] else 18)
+    pod = {}
+    while time.time() < deadline:
+        pod = kjson("get", "pod", "p-" + target_name)
+        if pod.get("status", {}).get("phase") == "Running":
+            break
+        time.sleep(2)
+    allocation = (kjson("get", "resourceclaim", target_name).get("status") or {}).get("allocation")
+    results = allocation.get("devices", {}).get("results", []) if allocation else []
+    phase = pod.get("status", {}).get("phase", "Pending")
+    if results:
+        devices = []
+        for result in results:
+            info = live.get((result["driver"], result["pool"], result["device"]), {})
+            devices.append((result, info))
+        node = inv.get(devices[0][0]["pool"], devices[0][0]["pool"])
+        desc = ", ".join(f"{r['device']}@{info.get('root', '?')}" for r, info in devices)
+        rows.append(f"{target_name}: {phase} on {node}: {desc}")
+        if not exp["alloc"] or (exp["nodes"] and node not in exp["nodes"]):
+            ok = False
+        roots = {info.get("root") for _, info in devices}
+        gpu_count = sum(r.get("request") == "gpus" for r, _ in devices)
+        nic_count = sum(r.get("request") == "nic" for r, _ in devices)
+        if phase != "Running" or gpu_count != sc["gpus"] or nic_count != 1 or len(roots) != 1:
+            ok = False
+    else:
+        message = next((c.get("message", "") for c in pod.get("status", {}).get("conditions", [])
+                        if c.get("type") == "PodScheduled"), "")
+        rows.append(f"{target_name}: Pending  {message[:110]}")
+        if exp["alloc"]:
+            ok = False
+    if not keep:
+        cleanup_test_objects()
+    target_state = "allocated" if results else "Pending"
+    expected = "target allocated" if exp["alloc"] else "target Pending"
+    return dict(id=sc["id"], title=sc["title"], ok=ok, expected=expected,
+                got=f"target {target_state}", rows=rows, notes=notes)
+
+
+def run_scenario(sc, topo, nm, keep=False):
+    if sc["kind"] == "fragmentation":
+        return run_fragmentation(sc, topo, nm, keep)
+    inv = {v: k for k, v in nm.items()}
+    exp = expect(sc, topo)
+    claims = build_claims(sc, topo)
+    cleanup_test_objects()
+    objs = []
+    for c in claims:
+        objs += [c, pod_obj("p-" + c["metadata"]["name"], c["metadata"]["name"])]
+    kapply(objs)
+    t0, settled = time.time(), None
+    limit = 15 if exp["alloc"] == 0 else 150
+    while time.time() - t0 < limit:
+        time.sleep(2)
+        pods = kjson("get", "pods", "-l", "lab=test")["items"]
+        running = sum(p["status"].get("phase") == "Running" for p in pods)
+        if exp["alloc"] and running >= exp["alloc"]:
+            settled = settled or time.time()
+            if exp["alloc"] == exp["claims"] or time.time() - settled >= 10:
+                break
+    pods = {p["metadata"]["name"]: p for p in kjson("get", "pods", "-l", "lab=test")["items"]}
+    cls = {c["metadata"]["name"]: c for c in kjson("get", "resourceclaims", "-l", "lab=test")["items"]}
+    live = live_slices()
+    rows, notes, ok = [], [], True
+    n_alloc = n_run = 0
+    used = {}
+    for c in claims:
+        cn = c["metadata"]["name"]
+        al = (cls[cn].get("status") or {}).get("allocation")
+        pod = pods["p-" + cn]
+        phase = pod["status"].get("phase", "Pending")
+        res = al["devices"]["results"] if al else []
+        n_alloc += bool(res)
+        n_run += phase == "Running"
+        picked = [(r["driver"], r["pool"], r["device"], r.get("request"), r.get("consumedCapacity") or {}) for r in res]
+        info = [live.get((d, p, dev), {}) for d, p, dev, _, _ in picked]
+        node = inv.get(picked[0][1], picked[0][1]) if picked else None
+        if not res:
+            msg = next((x.get("message", "") for x in pod["status"].get("conditions", []) if x["type"] == "PodScheduled"), "")
+            rows.append(f"{cn}: Pending  {msg[:110]}")
+            continue
+        for d, p, dev, rq, cc in picked:
+            used.setdefault((d, p, dev), []).append(cc)
+        desc = ", ".join(f"{dev}@{i.get('root', '?')}" for (d, p, dev, _, _), i in zip(picked, info))
+        cap = ""
+        if sc["kind"] == "capacity_share":
+            cap = " consumed " + "/".join(f"{k}={v}" for k, v in picked[0][4].items())
+        rows.append(f"{cn}: {phase} on {node}: {desc}{cap}")
+        # per-claim checks
+        if exp["nodes"] and node not in exp["nodes"]:
+            ok = False; notes.append(f"{cn}: node {node} not in expected {sorted(exp['nodes'])}")
+        if sc["kind"] == "gpu_nic":
+            gpus = [(x, i) for x, i in zip(picked, info) if x[3] == "gpus"]
+            nics = [(x, i) for x, i in zip(picked, info) if x[3] == "nic"]
+            if len(gpus) != sc["gpus"] or len(nics) != 1:
+                ok = False; notes.append(f"{cn}: got {len(gpus)} GPUs / {len(nics)} NICs")
+            roots = {i.get("root") for _, i in gpus + nics}
+            if sc.get("info_only"):
+                notes.append("INFO co-located on one root: " + ("yes" if len(roots) == 1 else "NO (plain first-fit ignores topology)"))
+            elif len(roots) != 1:
+                ok = False; notes.append(f"{cn}: devices span roots {sorted(map(str, roots))}")
+        elif sc["kind"] == "partition_slice":
+            for (d, p, dev, _, _), i in zip(picked, info):
+                if "partition" not in dev or not (sc["min_gi"] <= (i.get("mem") or 0) <= sc["max_gi"]):
+                    ok = False; notes.append(f"{cn}: {dev} is not a {sc['min_gi']}-{sc['max_gi']}Gi partition")
+        elif sc["kind"] == "capacity_share":
+            want = {"memory": f"{sc['claims_gi'][claims.index(c)]}Gi"}
+            got = picked[0][4].get("memory")
+            if qgi(got) != qgi(want["memory"]):
+                ok = False; notes.append(f"{cn}: consumed memory {got} != requested {want['memory']}")
+        # CDI / env injection (only meaningful once the pod runs)
+        if phase == "Running":
+            logs = kc("logs", "p-" + cn, check=False)
+            inj = set(re.findall(r"^GPU_DEVICE_[A-Z0-9_]*=(gpu-[\w-]+)$", logs, re.M))
+            gp = {dev for d, p, dev, _, _ in picked if dev.startswith("gpu-")}
+            if inj != gp:
+                ok = False; notes.append(f"{cn}: env injected {sorted(inj)} != allocated {sorted(gp)}")
+    if n_alloc != exp["alloc"]:
+        ok = False; notes.append(f"allocated {n_alloc}, expected {exp['alloc']}")
+    if n_run != exp["alloc"]:
+        ok = False; notes.append(f"running pods {n_run}, expected {exp['alloc']}")
+    if sc["kind"] == "capacity_share":
+        for key, lst in used.items():
+            tot = sum(qgi(x.get("memory", 0)) or 0 for x in lst)
+            if tot > GPU_MEM_GI:
+                ok = False; notes.append(f"{key[2]} oversubscribed: {tot}Gi")
+        shared = [k for k, v in used.items() if len(v) > 1]
+        if shared:
+            notes.append(f"INFO {len(used[shared[0]])} claims share {shared[0][2]} on {inv.get(shared[0][1])}")
+    if not keep:
+        cleanup_test_objects()
+    return dict(id=sc["id"], title=sc["title"], ok=ok, expected=f"{exp['alloc']}/{exp['claims']} allocated",
+                got=f"{n_alloc}/{exp['claims']} allocated, {n_run} running", rows=rows, notes=notes)
+
+
+def cmd_test(a):
+    need_tools("kubectl")
+    topo, scs = load_topology(), load_scenarios()
+    validate_scenarios(scs)
+    if a.ids:
+        want = {i.lower() for i in a.ids}
+        scs = [s for s in scs if s["id"].lower() in want]
+    d = slice_diff(topo)
+    if d:
+        die("cluster does not match topology.yaml (run: python3 topo.py apply)\n  " + "\n  ".join(d[:10]))
+    nm = node_map()
+    results = []
+    for sc in scs:
+        r = run_scenario(sc, topo, nm, a.keep)
+        results.append(r)
+        print(f"[{'PASS' if r['ok'] else 'FAIL'}] {r['id']}  {r['title']}")
+        print(f"        expected {r['expected']} | got {r['got']}")
+        for x in r["rows"]:
+            print("        " + x)
+        for x in r["notes"]:
+            print("        * " + x)
+    p = sum(r["ok"] for r in results)
+    print(f"\n{p}/{len(results)} scenarios passed")
+    os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    json.dump(results, open(os.path.join(HERE, "results", f"results-{stamp}.json"), "w"), indent=2)
+    with open(os.path.join(HERE, "results", f"results-{stamp}.md"), "w") as f:
+        f.write("| ID | Scenario | Expected | Got | Result |\n|---|---|---|---|---|\n")
+        for r in results:
+            f.write(f"| {r['id']} | {r['title']} | {r['expected']} | {r['got']} | {'PASS' if r['ok'] else 'FAIL'} |\n")
+        f.write("\nPlacements:\n")
+        for r in results:
+            f.write(f"\n**{r['id']}**\n" + "".join(f"- {x}\n" for x in r["rows"] + r["notes"]))
+    print(f"saved results/results-{stamp}.md and .json")
+    sys.exit(0 if p == len(results) else 1)
+
+
+def cmd_down(a):
+    need_tools("kind")
+    sh(["kind", "delete", "cluster", "--name", CLUSTER])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("plan").set_defaults(f=cmd_plan)
+    sp.add_parser("selftest").set_defaults(f=cmd_selftest)
+    u = sp.add_parser("up"); u.add_argument("--recreate", action="store_true"); u.set_defaults(f=cmd_up)
+    sp.add_parser("apply").set_defaults(f=cmd_apply)
+    sp.add_parser("status").set_defaults(f=cmd_status)
+    s = sp.add_parser("show"); s.add_argument("id"); s.set_defaults(f=cmd_show)
+    t = sp.add_parser("test"); t.add_argument("ids", nargs="*"); t.add_argument("--keep", action="store_true"); t.set_defaults(f=cmd_test)
+    sp.add_parser("down").set_defaults(f=cmd_down)
+    a = ap.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

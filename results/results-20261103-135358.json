@@ -1,0 +1,13 @@
+[
+  {
+    "id": "S5b",
+    "title": "2 GPUs + NIC on the same PCIe root",
+    "ok": true,
+    "expected": "1/1 allocated",
+    "got": "1/1 allocated, 1 running",
+    "rows": [
+      "s5b-0: Running on n2: gpu-0@pci0000:00, gpu-1@pci0000:00, nic-0@pci0000:00"
+    ],
+    "notes": []
+  }
+]
