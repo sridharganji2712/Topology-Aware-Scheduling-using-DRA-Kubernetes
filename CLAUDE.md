@@ -165,3 +165,15 @@ The immediate next step is a **claim-generator black box**: a task description g
 - Golden tests G1–G11 (`kind: generated`): selftest checks alternatives/dropped steps, and G1/G2 are structurally identical to the hand-written S5b/S5d. Live 11/11 PASS (`results-20261104-105918`).
 - Verified live: a constraint on a subrequest that is NOT chosen is ignored (G3, G6 fall back to `gpus/node`).
 - Next chunks: 3 feasibility check with specific reasons (H2) → 4 scorer with enforcement (pinned first alternative) → 5 offline-sim harness, checked live → 6 driver patch.
+
+### Verified facts for the scorer (2026-11-04, live dry-runs + v1.37.0 source)
+- CEL selectors CANNOT use `device.name` / `device.pool` (compile error). They CAN pin exact devices through published attributes: `device.driver == "gpu-n2.example.com" && device.attributes["gpu-n2.example.com"].uuid in [...]` (accepted). The example driver publishes `uuid` and `index`, so pinning needs no driver patch.
+- `firstAvailable` allows at most 8 alternatives (API: "must have at most 8 items"), so the scorer emits up to 7 pinned placements plus a generic fallback.
+- Scheduler scoring: `pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go` (v1.37.0) `computeScore` adds `FirstAvailableDeviceRequestMaxSize - i` per allocated subrequest (i = position), summed over claims, then `DefaultNormalizeScore`. This is a preference combined with the other plugins' scores, not a guarantee. NOTE: the API field doc still says "DRA does not yet implement scoring": it is stale, so cite the code.
+- Design rule (agreed): inferred needs produce only soft preferences (a ladder); `locality: required` comes only from explicit evidence (e.g. a Job annotation). Fallbacks relax topology only, never count or memory.
+
+### Status (2026-11-04): scoring built and evaluated
+- `scoring/*.py`: plain_first_fit, dra_default, random_fit, topology_first, best_fit, frag_aware (`quality − 0.5·frag_penalty`); `scoring/enforce.py` gives `firstAvailable [pick1..3 pinned by uuid, generator ladder]`; `topo.py score <task>`.
+- `simulate.py` (50 seeds × 60 jobs, paired 95% CI, seeded and reproducible) → `results/scoring-20261104-151349.md`. Medium load, frag_aware vs dra_default: wait −3.45 ± 2.21, on-1-root +4.9 pts, capacity +0.65 ± 0.20; plain claim −38 pts on-1-root; topology_first p95 +63 (greedy hurts).
+- Live SC1–SC3: the stock scheduler allocates the scorer's `gpus/pick1` exactly. Default DRA put job1 on n1 and left the probe Pending in 7/7 runs; frag_aware → n2, probe Running. F1u: default chose the intact n2 in 6/6 runs. Full regression 52/52 (`results-20261104-153254`).
+- Docs: `docs/01-manual-testing-guide.md` (hand-run steps with screenshots, dry-run verified), `docs/02-scoring-comparison.md`, `docs/03-slides-raw-data.md`. Manual YAMLs: `manual/` (label `lab=manual`, regenerate with `manual/make_manual.py`).

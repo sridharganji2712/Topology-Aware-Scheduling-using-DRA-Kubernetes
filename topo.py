@@ -9,11 +9,16 @@
   python3 topo.py show S5b          print the generated ResourceClaim (apply it by hand if you like)
   python3 topo.py test [IDs...]     run scenarios, compare with expectation, write results/
   python3 topo.py gen task.yaml     claim generator: task spec -> ResourceClaim (--offline: from topology.yaml)
+  python3 topo.py score task.yaml   scorer: rank placements, print the pinned claim (--scorer, --k, --offline)
   python3 topo.py down              delete the cluster
 """
 import argparse, concurrent.futures as cf, datetime, json, math, os, re, shutil, subprocess, sys, time
+import random
+
 import yaml
 import claimgen
+from scoring import SCORERS, enforce
+from scoring.inventory import Gpu, Inventory, Nic, candidates as place_candidates, frag_penalty, quality
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "build")
@@ -199,11 +204,27 @@ def expect(sc, topo):
     if k == "generated":
         e = sc["expect"]
         return dict(claims=1, alloc=e["alloc"], nodes=set(e.get("nodes", [])), running=e["alloc"], pick=e.get("pick"))
+    # ---- live scorer demo: hold -> job1 (scored or default) -> strict probe. Predicted offline with the same scorer.
+    if k == "score_demo":
+        inv = demo_inventory(sc, Inventory.from_topology(topo))
+        if sc["arm"] == "dra_default":            # node choice is the scheduler's: not predictable
+            return dict(claims=3, alloc=None, nodes=set(), running=None)
+        p = SCORERS[sc["arm"]].rank(inv, sc["task"], random.Random(0))[0]
+        inv.take(p)
+        ok = int(bool(place_candidates(inv, sc["probe"])))
+        return dict(claims=3, alloc=2 + ok, nodes={p.node}, running=2 + ok, pick=p)
     die(f"unknown scenario kind {k}")
 
 
+def demo_inventory(sc, inv):
+    """Apply the scenario's hold (first-fit GPUs on the hold node, as the hold claim gets them) to an inventory."""
+    h = sc["hold"]
+    inv.used |= {(h["node"], g.name) for g in inv.free(h["node"])[:h["gpus"]]}
+    return inv
+
+
 CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config", "negative",
-              "first_available", "admin_access", "nic_share", "taint", "generated")
+              "first_available", "admin_access", "nic_share", "taint", "generated", "score_demo")
 NEG_CASES = ("count", "cel_model", "class", "constraint", "all_busy")
 TAINT_MODES = ("noschedule", "noexecute", "toleration_seconds")
 NIC_GBPS = 100                                # fixed by the unpatched driver (ingress and egress each)
@@ -387,12 +408,43 @@ def caps_live():
     return claimgen.Caps(kjson("get", "deviceclasses")["items"], kjson("get", "resourceslices")["items"])
 
 
+def inventory_live(topo):
+    """Scorer inventory from the cluster: plain-node GPUs (with uuid) and NICs from ResourceSlices; GPUs in use from
+    every allocated ResourceClaim (admin-access allocations do not consume devices)."""
+    gpu_node = {n.gpu_driver: n.id for n in topo.values() if n.mode == "plain"}
+    nic_node = {n.nic_driver: n.id for n in topo.values() if n.mode == "plain" and n.n_nic}
+    gpus, nics = [], []
+    for s in kjson("get", "resourceslices")["items"]:
+        drv = s["spec"]["driver"]
+        for dev in s["spec"].get("devices") or []:
+            a = dev.get("attributes") or {}
+            root = a.get(PCIE, {}).get("string")
+            if drv in gpu_node:
+                gpus.append(Gpu(gpu_node[drv], dev["name"], root, a["index"]["int"], drv, a.get("uuid", {}).get("string", "")))
+            elif drv in nic_node:
+                nics.append(Nic(nic_node[drv], dev["name"], root, drv))
+    used = set()
+    for c in kjson("get", "resourceclaims", "-A")["items"]:
+        al = (c.get("status") or {}).get("allocation") or {}
+        for r in al.get("devices", {}).get("results", []):
+            if r["driver"] in gpu_node and not r.get("adminAccess"):
+                used.add((gpu_node[r["driver"]], r["device"]))
+    return Inventory(gpus, nics, used)
+
+
 def build_core(sc, topo, caps=None):
     """-> list of objects for a Phase 1 scenario. Objects labelled lab-stage=pre are applied (and their pods
     brought to Running) before the rest. caps: claim-generator discovery (live in tests, offline otherwise)."""
     k, b = sc["kind"], sc["id"].lower()
     plain = [n for n in topo.values() if n.mode == "plain"]
     one = lambda reqs, cons=None, i=0: [claim_obj(f"{b}-{i}", reqs, cons), mk_pod(f"p-{b}-{i}", {"g": ("claim", f"{b}-{i}")})]
+    if k == "score_demo":   # offline/show form; run_score_demo builds job1 from the LIVE inventory instead
+        h = sc["hold"]
+        objs = staged(one([gpu_req("gpus", h["gpus"], cel=f'device.driver == "{topo[h["node"]].gpu_driver}"')], i="hold"))
+        for part in ("task", "probe"):
+            d, _ = claimgen.compile_task(sc[part], caps or caps_offline(topo))
+            objs += one(d["requests"], d.get("constraints"), i="job1" if part == "task" else "probe")
+        return objs
     if k == "generated":
         devices, rep = claimgen.compile_task(sc["task"], caps or caps_offline(topo))
         objs = one(devices["requests"], devices.get("constraints"))
@@ -635,7 +687,9 @@ def cmd_selftest(a):
                  "B1a": (1, 1, set()), "B1b": (1, 1, set()), "B1c": (1, 1, set()),
                  "B2a": (2, 2, {"n2"}), "B2b": (1, 1, {"n2"}),
                  "B3a": (2, 1, {"n2"}), "B3b": (2, 2, {"n2"}), "B3c": (1, 1, {"n2"}),
-                 "B8a": (2, 2, {"n2"}), "B8b": (2, 1, {"n2"})})
+                 "B8a": (2, 2, {"n2"}), "B8b": (2, 1, {"n2"}),
+                 "F1u": (1, 1, {"n1", "n2"}),
+                 "SC1": (3, None, set()), "SC2": (3, 3, {"n2"}), "SC3": (3, 2, {"n1"})})
     picks = {"B1a": "any", "B1b": "latest", "B1c": "two"}
     scs, bad = load_scenarios(), 0
     validate_scenarios(scs)
@@ -853,6 +907,15 @@ def run_fragmentation(sc, topo, nm, keep=False):
         nic_count = sum(r.get("request") == "nic" for r, _ in devices)
         if phase != "Running" or gpu_count != sc["gpus"] or nic_count != 1 or len(roots) != 1:
             ok = False
+        if phase == "Running":   # CDI injection check (same as every other scenario): pod sees exactly its devices
+            got = env_devices(Live(nm).env("p-" + target_name, "c"))
+            if got != {r["device"] for r, _ in devices}:
+                ok = False
+                notes.append(f"{target_name}: env shows {sorted(got)}, allocated {sorted(r['device'] for r, _ in devices)}")
+        if sc.get("info_only"):
+            held = {(o["node"], o["root"]) for o in sc["occupy"]}
+            on_held = any((node, info.get("root")) in held for _, info in devices)
+            notes.append(f"INFO default DRA chose {node} ({'the fragmented root' if on_held else 'an intact root'})")
     else:
         message = next((c.get("message", "") for c in pod.get("status", {}).get("conditions", [])
                         if c.get("type") == "PodScheduled"), "")
@@ -1235,9 +1298,72 @@ def run_taint(sc, topo, nm, keep=False):
     return dict(id=sc["id"], title=sc["title"], ok=ok, expected=expected, got=got, rows=rows, notes=notes)
 
 
+def run_score_demo(sc, topo, nm, keep=False):
+    """Live scorer demo. 1) hold GPUs on one node; 2) job1 = generator claim (dra_default arm) or the scorer's
+    pinned claim (scorer arms), from the LIVE inventory; 3) probe = a strict job that needs an intact root.
+    Shows (a) the stock scheduler honours the scorer's pinned pick and (b) what the pick does to the next job."""
+    b, arm = sc["id"].lower(), sc["arm"]
+    objs = build_core(sc, topo)
+    hold = [o for o in objs if o["metadata"]["labels"].get("lab-stage") == "pre"]
+    phase = lambda ps, n: ps.get(n, {}).get("status", {}).get("phase", "Missing")
+    settled = lambda n: (lambda ps: phase(ps, n) == "Running" or unschedulable(ps.get(n, {})))
+    cleanup_test_objects()
+    kapply(hold)
+    wait_pods(lambda ps: phase(ps, f"p-{b}-hold") == "Running", 150)
+    caps, inv = caps_live(), inventory_live(topo)
+    top = None
+    if arm == "dra_default":
+        dev, rep = claimgen.compile_task(sc["task"], caps)
+    else:
+        ranked = SCORERS[arm].rank(inv, sc["task"], random.Random(0))
+        top = ranked[0] if ranked else None
+        dev, rep = enforce.scored_claim(sc["task"], ranked, caps, sc.get("k", 3))
+    job1 = [claim_obj(f"{b}-job1", dev["requests"], dev.get("constraints")), mk_pod(f"p-{b}-job1", {"g": ("claim", f"{b}-job1")})]
+    kapply(job1)
+    wait_pods(settled(f"p-{b}-job1"), 150)
+    d, _ = claimgen.compile_task(sc["probe"], caps)
+    kapply([claim_obj(f"{b}-probe", d["requests"], d.get("constraints")), mk_pod(f"p-{b}-probe", {"g": ("claim", f"{b}-probe")})])
+    wait_pods(settled(f"p-{b}-probe"), 150)
+    lv = Live(nm)
+    rows, notes, ok = [], [], True
+    fmt = lambda res: ", ".join(f"{r['request']}={r['device']}@{lv.root(r)}" for r in res)
+    rh, r1, rp = lv.results(f"{b}-hold"), lv.results(f"{b}-job1"), lv.results(f"{b}-probe")
+    rows.append(f"hold: {lv.phase(f'p-{b}-hold')} on {lv.node(rh)}: {fmt(rh)}")
+    rows.append(f"job1 claim alternatives: {rep['alternatives']}" + (f"; scorer top pick: {top.describe()}" if top else ""))
+    rows.append(f"job1: {lv.phase(f'p-{b}-job1')} on {lv.node(r1)}: {fmt(r1)}")
+    rows.append(f"probe (strict 4 GPU + NIC): {lv.phase(f'p-{b}-probe')}"
+                + (f" on {lv.node(rp)}: {fmt(rp)}" if rp else f"  {lv.why(f'p-{b}-probe', 160)}"))
+    if lv.phase(f"p-{b}-job1") != "Running":
+        ok = False; notes.append("job1 did not run")
+    else:
+        got = env_devices(lv.env(f"p-{b}-job1", "c"))
+        if got != {r["device"] for r in r1}:
+            ok = False; notes.append(f"job1 env shows {sorted(got)}, allocated {sorted(r['device'] for r in r1)}")
+    probe_ran = lv.phase(f"p-{b}-probe") == "Running"
+    if top:   # scorer arm: the pinned pick must be honoured exactly, and the predicted probe outcome must hold
+        gpus = sorted(r["device"] for r in r1 if r["request"].startswith("gpus"))
+        honoured = lv.node(r1) == top.node and gpus == sorted(g.name for g in top.gpus) and \
+            any(r["request"] == "gpus/pick1" for r in r1)
+        rows.append(f"pinned pick honoured by the stock scheduler: {'YES' if honoured else 'NO'}")
+        if not honoured:
+            ok = False; notes.append("scheduler did not allocate the scorer's top pick (gpus/pick1)")
+        exp = expect(sc, topo)
+        if probe_ran != bool(exp["alloc"] == 3):
+            ok = False; notes.append(f"probe {'ran' if probe_ran else 'stayed Pending'}, predicted the opposite")
+    else:
+        notes.append(f"INFO default DRA put job1 on {lv.node(r1)}; probe {'Running' if probe_ran else 'Pending'}")
+    if not keep:
+        cleanup_test_objects()
+    expected = "job1 Running" if not top else f"job1 = pinned pick on {top.node}; probe {'Running' if expect(sc, topo)['alloc'] == 3 else 'Pending'}"
+    return dict(id=sc["id"], title=sc["title"], ok=ok, expected=expected,
+                got=f"job1 on {lv.node(r1)}; probe {'Running' if probe_ran else 'Pending'}", rows=rows, notes=notes)
+
+
 def run_scenario(sc, topo, nm, keep=False):
     if sc["kind"] == "fragmentation":
         return run_fragmentation(sc, topo, nm, keep)
+    if sc["kind"] == "score_demo":
+        return run_score_demo(sc, topo, nm, keep)
     if sc["kind"] == "taint":
         return run_taint(sc, topo, nm, keep)
     if sc["kind"] in CORE_KINDS:
@@ -1383,6 +1509,26 @@ def cmd_gen(a):
     print(yaml.safe_dump(claim_obj(name, devices["requests"], devices.get("constraints")), sort_keys=False))
 
 
+def cmd_score(a):
+    """Rank placements for a task with a scorer and print the enforcing claim (pinned picks + generator ladder)."""
+    topo = load_topology()
+    raw = yaml.safe_load(open(a.task))
+    task = raw.get("task", raw)
+    task.setdefault("gpus", 1)
+    inv = Inventory.from_topology(topo) if a.offline else inventory_live(topo)
+    caps = caps_offline(topo) if a.offline else caps_live()
+    ranked = SCORERS[a.scorer].rank(inv, task, random.Random(0))
+    print(f"# scorer {a.scorer}: {len(ranked)} ranked placements ({len(inv.used)} GPUs in use)")
+    for i, p in enumerate(ranked[:a.k + 2]):
+        print(f"#  {i + 1}. quality={quality(p):.2f} frag_penalty={frag_penalty(inv, p):.3f}  {p.describe()}")
+    dev, rep = enforce.scored_claim(task, ranked, caps, a.k)
+    if a.offline:
+        print("# --offline: no uuids, so no pinned alternatives (generator ladder only)")
+    print("# report: " + json.dumps(rep, sort_keys=True))
+    name = re.sub(r"[^a-z0-9-]", "-", str(task.get("name", "scored")).lower())
+    print(yaml.safe_dump(claim_obj(name, dev["requests"], dev.get("constraints")), sort_keys=False))
+
+
 def cmd_down(a):
     need_tools("kind")
     sh(["kind", "delete", "cluster", "--name", CLUSTER])
@@ -1399,6 +1545,8 @@ def main():
     s = sp.add_parser("show"); s.add_argument("id"); s.set_defaults(f=cmd_show)
     t = sp.add_parser("test"); t.add_argument("ids", nargs="*"); t.add_argument("--keep", action="store_true"); t.set_defaults(f=cmd_test)
     g = sp.add_parser("gen"); g.add_argument("task"); g.add_argument("--offline", action="store_true"); g.set_defaults(f=cmd_gen)
+    c = sp.add_parser("score"); c.add_argument("task"); c.add_argument("--scorer", default="frag_aware", choices=sorted(SCORERS))
+    c.add_argument("--k", type=int, default=3); c.add_argument("--offline", action="store_true"); c.set_defaults(f=cmd_score)
     sp.add_parser("down").set_defaults(f=cmd_down)
     a = ap.parse_args()
     a.f(a)

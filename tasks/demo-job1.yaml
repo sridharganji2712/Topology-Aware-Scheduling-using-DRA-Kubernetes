@@ -1,0 +1,9 @@
+# Scorer demo, job 1: 2 GPUs + NIC, prefers one PCIe root (falls back to anywhere on the node).
+#   default DRA :  python3 topo.py gen   tasks/demo-job1.yaml
+#   with scorer :  python3 topo.py score tasks/demo-job1.yaml --scorer frag_aware
+task:
+  name: demo-job1
+  class: io_heavy
+  gpus: 2
+  needs_nic: true
+  locality: preferred

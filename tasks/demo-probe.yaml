@@ -1,0 +1,8 @@
+# Scorer demo, probe: 4 GPUs + NIC that MUST share one PCIe root (only n1 :00 can host it when 1 GPU on n2 is held).
+#   python3 topo.py gen tasks/demo-probe.yaml
+task:
+  name: demo-probe
+  class: io_heavy
+  gpus: 4
+  needs_nic: true
+  locality: required

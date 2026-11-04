@@ -22,6 +22,12 @@ scenarios:
     gpus: 2
     target_node: n1
     occupy: [{node: n1, root: pci0000:00, gpus: 2}]
+  - id: F1u
+    kind: fragmentation
+    title: "Fragmentation, NOT pinned: 2 GPUs held on n1 :00; where does default DRA put 2 GPUs + NIC? (info)"
+    gpus: 2
+    info_only: true
+    occupy: [{node: n1, root: pci0000:00, gpus: 2}]
   - id: F2
     kind: fragmentation
     title: "Fragmentation: 3 GPUs occupied on each eligible :00 root; target stays Pending"
@@ -127,6 +133,29 @@ scenarios:
     title: "gen training 2 GPUs, min_memory 100Gi, required: memory floor unmet (all 80Gi) -> Pending"
     task: {class: training, gpus: 2, min_memory_gi: 100, locality: required}
     expect: {alternatives: [root], dropped: [nvlink], alloc: 0}
+  # ---- Scorer live demo (scoring/*.py + scoring/enforce.py). hold 1 GPU on n2 -> job1 (2 GPUs + NIC, preferred)
+  #      -> probe (4 GPUs + NIC, strict: only n1 :00 can host it). Scorer arms pin their top pick by uuid.
+  - id: SC1
+    kind: score_demo
+    arm: dra_default
+    title: "scorer demo, DEFAULT DRA: where does job1 land, and can the strict probe still run? (info)"
+    hold: {node: n2, gpus: 1}
+    task: {class: io_heavy, gpus: 2, needs_nic: true, locality: preferred}
+    probe: {class: io_heavy, gpus: 4, needs_nic: true, locality: required}
+  - id: SC2
+    kind: score_demo
+    arm: frag_aware
+    title: "scorer demo, FRAG_AWARE pinned: job1 on n2 keeps n1 :00 intact -> probe runs"
+    hold: {node: n2, gpus: 1}
+    task: {class: io_heavy, gpus: 2, needs_nic: true, locality: preferred}
+    probe: {class: io_heavy, gpus: 4, needs_nic: true, locality: required}
+  - id: SC3
+    kind: score_demo
+    arm: topology_first
+    title: "scorer demo, TOPOLOGY_FIRST pinned: job1 breaks n1 :00 -> probe Pending"
+    hold: {node: n2, gpus: 1}
+    task: {class: io_heavy, gpus: 2, needs_nic: true, locality: preferred}
+    probe: {class: io_heavy, gpus: 4, needs_nic: true, locality: required}
   - {id: S3a, kind: partition_slice, title: "right-sized slice: 1 partition of 8-24Gi", slices: 1, min_gi: 8, max_gi: 24, claims: 1}
   - {id: S3b, kind: partition_slice, title: "4 small jobs, 1 slice each", slices: 1, min_gi: 8, max_gi: 24, claims: 4}
   - {id: S3c, kind: partition_slice, title: "9 slice claims, only 8 slices exist (1 stays Pending)", slices: 1, min_gi: 8, max_gi: 24, claims: 9}

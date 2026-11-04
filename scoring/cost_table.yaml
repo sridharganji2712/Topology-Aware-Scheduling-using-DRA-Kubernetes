@@ -1,0 +1,11 @@
+# Relative path bandwidths used to rank placements (GB/s, ILLUSTRATIVE).
+# These are placeholders, not measurements: only the ORDER matters for the scorers here
+# (nvlink > same PCIe root > crossing roots). Replace with values measured on real GPUs
+# (e.g. NVIDIA nvbandwidth or the CUDA sample p2pBandwidthLatencyTest) before claiming speedups.
+gpu_gpu:
+  nvlink: 300
+  same_root: 25
+  cross_root: 10
+gpu_nic:
+  same_root: 25
+  cross_root: 10
