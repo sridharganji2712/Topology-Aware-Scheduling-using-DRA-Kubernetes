@@ -8,10 +8,12 @@
   python3 topo.py status            nodes, driver pods, live ResourceSlices vs topology.yaml
   python3 topo.py show S5b          print the generated ResourceClaim (apply it by hand if you like)
   python3 topo.py test [IDs...]     run scenarios, compare with expectation, write results/
+  python3 topo.py gen task.yaml     claim generator: task spec -> ResourceClaim (--offline: from topology.yaml)
   python3 topo.py down              delete the cluster
 """
 import argparse, concurrent.futures as cf, datetime, json, math, os, re, shutil, subprocess, sys, time
 import yaml
+import claimgen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "build")
@@ -193,11 +195,15 @@ def expect(sc, topo):
     if k == "taint":
         n = {"noschedule": (2, 1), "noexecute": (2, 2), "toleration_seconds": (1, 1)}[sc["mode"]]
         return dict(claims=n[0], alloc=n[1], nodes={sc["node"]}, running=n[1])
+    # ---- claim generator golden tests: expectations are stated in scenarios.yaml (golden), not derived
+    if k == "generated":
+        e = sc["expect"]
+        return dict(claims=1, alloc=e["alloc"], nodes=set(e.get("nodes", [])), running=e["alloc"], pick=e.get("pick"))
     die(f"unknown scenario kind {k}")
 
 
 CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config", "negative",
-              "first_available", "admin_access", "nic_share", "taint")
+              "first_available", "admin_access", "nic_share", "taint", "generated")
 NEG_CASES = ("count", "cel_model", "class", "constraint", "all_busy")
 TAINT_MODES = ("noschedule", "noexecute", "toleration_seconds")
 NIC_GBPS = 100                                # fixed by the unpatched driver (ingress and egress each)
@@ -355,12 +361,43 @@ def tolerate(req, effect, seconds=None):
     return req
 
 
-def build_core(sc, topo):
+def synthetic_slices(topo):
+    """ResourceSlices the driver SHOULD publish for topology.yaml (same shape as live ones), for offline generation."""
+    out = []
+    for n in topo.values():
+        devs = []
+        for dev, root, mem, _ in n.gpus():
+            devs.append({"name": dev, "attributes": {"index": {"int": int(dev.split("-")[1])}, "model": {"string": GPU_MODEL},
+                                                     PCIE: {"string": root}},
+                         "capacity": {"memory": {"value": f"{mem}Gi"}, "compute": {"value": str(GPU_COMPUTE * mem // GPU_MEM_GI)}}})
+        out.append({"spec": {"driver": n.gpu_driver, "devices": devs}})
+        if n.n_nic:
+            out.append({"spec": {"driver": n.nic_driver, "devices": [
+                {"name": dev, "attributes": {PCIE: {"string": root}},
+                 "capacity": {"ingressBandwidth": {"value": f"{NIC_GBPS}G"}, "egressBandwidth": {"value": f"{NIC_GBPS}G"}}}
+                for dev, root in n.nics()]}})
+    return out
+
+
+def caps_offline(topo):
+    return claimgen.Caps(device_classes(topo), synthetic_slices(topo))
+
+
+def caps_live():
+    return claimgen.Caps(kjson("get", "deviceclasses")["items"], kjson("get", "resourceslices")["items"])
+
+
+def build_core(sc, topo, caps=None):
     """-> list of objects for a Phase 1 scenario. Objects labelled lab-stage=pre are applied (and their pods
-    brought to Running) before the rest."""
+    brought to Running) before the rest. caps: claim-generator discovery (live in tests, offline otherwise)."""
     k, b = sc["kind"], sc["id"].lower()
     plain = [n for n in topo.values() if n.mode == "plain"]
     one = lambda reqs, cons=None, i=0: [claim_obj(f"{b}-{i}", reqs, cons), mk_pod(f"p-{b}-{i}", {"g": ("claim", f"{b}-{i}")})]
+    if k == "generated":
+        devices, rep = claimgen.compile_task(sc["task"], caps or caps_offline(topo))
+        objs = one(devices["requests"], devices.get("constraints"))
+        objs[0]["metadata"]["annotations"] = {"lab/claimgen-report": json.dumps(rep, sort_keys=True)}
+        return objs
     if k == "first_available":
         subs = []
         for a in sc["alternatives"]:
@@ -602,7 +639,24 @@ def cmd_selftest(a):
     picks = {"B1a": "any", "B1b": "latest", "B1c": "two"}
     scs, bad = load_scenarios(), 0
     validate_scenarios(scs)
+    by_id = {s["id"]: s for s in scs}
     for sc in scs:
+        if sc["kind"] == "generated":   # golden checks of the claim generator (offline discovery from topology)
+            devices, rep = claimgen.compile_task(sc["task"], caps_offline(topo))
+            errs = []
+            if rep["alternatives"] != sc["expect"]["alternatives"]:
+                errs.append(f"alternatives {rep['alternatives']} != {sc['expect']['alternatives']}")
+            if sorted(d["step"] for d in rep["dropped"]) != sorted(sc["expect"].get("dropped", [])):
+                errs.append(f"dropped {[d['step'] for d in rep['dropped']]} != {sc['expect'].get('dropped', [])}")
+            if sc.get("golden"):   # must be structurally identical to the hand-written scenario's claim
+                hand = build_claims(by_id[sc["golden"]], topo)[0]["spec"]["devices"]
+                if devices != hand:
+                    errs.append(f"claim differs from golden {sc['golden']}:\n      gen  {devices}\n      hand {hand}")
+            bad += bool(errs)
+            print(f"[{'BAD' if errs else 'ok'}] {sc['id']} generated -> {rep['alternatives']}"
+                  + (f" (golden = {sc['golden']})" if sc.get("golden") else "") + "".join("\n    " + x for x in errs))
+            build_core(sc, topo)
+            continue
         e = expect(sc, topo)
         got = (e["claims"], e["alloc"], e["nodes"])
         ok = got == want[sc["id"]] and (sc["id"] not in picks or e.get("pick") == picks[sc["id"]])
@@ -1003,13 +1057,43 @@ def core_checks(sc, topo, lv, pods, claims):
                             bad.append(f"{pn}: NET_DEVICE_{n}_{key}={got}, expected {int(gb * 1e9)}")
         if topo[sc["node"]].n_nic == 1 and len(devs) > 1:
             bad.append(f"claims landed on {len(devs)} devices, node has 1 NIC")
+    elif k == "generated":
+        e, t = sc["expect"], sc["task"]
+        main_name = "gpu" if t["class"] == "inference" else "gpus"
+        for cn, res in allocated.items():
+            main = [r for r in res if r["request"].split("/")[0] == main_name]
+            if len(main) != t.get("gpus", 1):
+                bad.append(f"{cn}: got {len(main)} GPUs, task asked {t.get('gpus', 1)} (count must never change)")
+            chosen = {r["request"] for r in main}
+            want = {f"{main_name}/{e['pick']}"} if e.get("pick") else {main_name}
+            if chosen != want:
+                bad.append(f"{cn}: chose {sorted(chosen)}, expected {sorted(want)}")
+            roots = {lv.root(r) for r in res}
+            if e.get("one_root") and len(roots) != 1:
+                bad.append(f"{cn}: devices span roots {sorted(map(str, roots))}")
+            if e.get("pick") == "partition" and not all("partition" in r["device"] for r in main):
+                bad.append(f"{cn}: partition form chosen but got {[r['device'] for r in main]}")
+            if e.get("pick") == "share":
+                got = (main[0].get("consumedCapacity") or {}).get("memory") if main else None
+                if qgi(got) != float(t["gpu_memory_gi"]):
+                    bad.append(f"{cn}: consumed memory {got}, task needs {t['gpu_memory_gi']}Gi")
     return bad
 
 
 def run_core(sc, topo, nm, keep=False):
     """Phase 1 group A: apply claims/templates/pods, wait, then verify allocation, pod state and injected env."""
     exp = expect(sc, topo)
-    objs = build_core(sc, topo)
+    gen_rows, gen_bad = [], []
+    if sc["kind"] == "generated":   # the generator reads the LIVE cluster; offline discovery must agree with it
+        live_caps = caps_live()
+        if live_caps.summary() != caps_offline(topo).summary():
+            gen_bad.append("generator discovery: live ResourceSlices/DeviceClasses differ from topology.yaml")
+        objs = build_core(sc, topo, live_caps)
+        rep = json.loads(objs[0]["metadata"]["annotations"]["lab/claimgen-report"])
+        gen_rows.append(f"generator: alternatives={rep['alternatives']} dropped="
+                        f"{[d['step'] + ': ' + d['reason'] for d in rep['dropped']]} warnings={rep['warnings']}")
+    else:
+        objs = build_core(sc, topo)
     pods = [o for o in objs if o["kind"] == "Pod"]
     names = [p["metadata"]["name"] for p in pods]
     pre = [o for o in objs if o["metadata"]["labels"].get("lab-stage") == "pre"]
@@ -1068,9 +1152,10 @@ def run_core(sc, topo, nm, keep=False):
         ok = False; notes.append(f"allocated {n_alloc} claims, expected {exp['alloc']}")
     if n_run != exp["running"]:
         ok = False; notes.append(f"running pods {n_run}, expected {exp['running']}")
-    bad = core_checks(sc, topo, lv, pods, claims)
+    bad = core_checks(sc, topo, lv, pods, claims) + gen_bad
     ok = ok and not bad
     notes += bad
+    rows = gen_rows + rows
     if not keep:
         cleanup_test_objects()
     return dict(id=sc["id"], title=sc["title"], ok=ok,
@@ -1287,6 +1372,17 @@ def cmd_test(a):
     sys.exit(0 if p == len(results) else 1)
 
 
+def cmd_gen(a):
+    """Task spec -> claim. Live discovery by default; --offline derives capabilities from topology.yaml."""
+    raw = yaml.safe_load(open(a.task))
+    task = raw.get("task", raw)
+    caps = caps_offline(load_topology()) if a.offline else caps_live()
+    devices, rep = claimgen.compile_task(task, caps)
+    name = re.sub(r"[^a-z0-9-]", "-", str(task.get("name", "generated")).lower())
+    print("# claimgen report: " + json.dumps(rep, sort_keys=True))
+    print(yaml.safe_dump(claim_obj(name, devices["requests"], devices.get("constraints")), sort_keys=False))
+
+
 def cmd_down(a):
     need_tools("kind")
     sh(["kind", "delete", "cluster", "--name", CLUSTER])
@@ -1302,6 +1398,7 @@ def main():
     sp.add_parser("status").set_defaults(f=cmd_status)
     s = sp.add_parser("show"); s.add_argument("id"); s.set_defaults(f=cmd_show)
     t = sp.add_parser("test"); t.add_argument("ids", nargs="*"); t.add_argument("--keep", action="store_true"); t.set_defaults(f=cmd_test)
+    g = sp.add_parser("gen"); g.add_argument("task"); g.add_argument("--offline", action="store_true"); g.set_defaults(f=cmd_gen)
     sp.add_parser("down").set_defaults(f=cmd_down)
     a = ap.parse_args()
     a.f(a)

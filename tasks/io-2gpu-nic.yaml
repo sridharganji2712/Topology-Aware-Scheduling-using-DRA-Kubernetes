@@ -1,0 +1,9 @@
+# IO / network-heavy job: GPUs and the NIC must share a PCIe root (required: stay Pending rather than split).
+#   python3 topo.py gen tasks/io-2gpu-nic.yaml
+task:
+  name: io-2gpu-nic
+  class: io_heavy
+  gpus: 2
+  needs_nic: true
+  nic_bandwidth_g: {in: 10, out: 5}
+  locality: required

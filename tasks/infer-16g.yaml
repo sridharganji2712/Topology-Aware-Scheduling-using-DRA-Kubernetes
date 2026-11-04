@@ -1,0 +1,7 @@
+# Small inference job: needs 16Gi. Prefer the smallest fitting partition, else a shared GPU, else a whole GPU.
+#   python3 topo.py gen tasks/infer-16g.yaml
+task:
+  name: infer-16g
+  class: inference
+  gpu_memory_gi: 16
+  locality: preferred

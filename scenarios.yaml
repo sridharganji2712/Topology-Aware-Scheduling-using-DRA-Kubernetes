@@ -67,6 +67,66 @@ scenarios:
   - {id: B3c, kind: taint, mode: toleration_seconds, seconds: 20, node: n2, title: "NoExecute with tolerationSeconds 20: evicted after ~20s, not before"}
   - {id: B8a, kind: nic_share, node: n2, claims: [[10, 5], [5, 5]], title: "NIC bandwidth: 10G/5G + 5G/5G share n2's one NIC"}
   - {id: B8b, kind: nic_share, node: n2, claims: [[60, 10], [60, 10]], title: "NIC bandwidth: 2 x 60G ingress on a 100G NIC -> 1 Pending"}
+  # ---- Claim generator golden tests (claimgen.py). task = what the user states; expect = golden outcome.
+  #   alternatives/dropped are checked offline (selftest); alloc/pick/nodes/one_root live (test).
+  #   golden: the generated claim must be structurally IDENTICAL to that hand-written scenario's claim.
+  - id: G1
+    kind: generated
+    title: "gen io_heavy 2 GPUs + NIC, locality required == hand-written S5b"
+    task: {class: io_heavy, gpus: 2, needs_nic: true, locality: required}
+    golden: S5b
+    expect: {alternatives: [root], alloc: 1, nodes: [n1, n2], one_root: true}
+  - id: G2
+    kind: generated
+    title: "gen io_heavy 5 GPUs + NIC, required == hand-written S5d (no root has 5: Pending)"
+    task: {class: io_heavy, gpus: 5, needs_nic: true, locality: required}
+    golden: S5d
+    expect: {alternatives: [root], alloc: 0}
+  - id: G3
+    kind: generated
+    title: "gen io_heavy 5 GPUs + NIC, preferred: root impossible -> falls back to node (n1)"
+    task: {class: io_heavy, gpus: 5, needs_nic: true, locality: preferred}
+    expect: {alternatives: [root, node], alloc: 1, pick: node, nodes: [n1]}
+  - id: G4
+    kind: generated
+    title: "gen io_heavy 2 GPUs + NIC, preferred: same root achievable -> root"
+    task: {class: io_heavy, gpus: 2, needs_nic: true, locality: preferred}
+    expect: {alternatives: [root, node], alloc: 1, pick: root, nodes: [n1, n2], one_root: true}
+  - id: G5
+    kind: generated
+    title: "gen training 4 GPUs, preferred: NVLink not published (dropped) -> one root"
+    task: {class: training, gpus: 4, locality: preferred}
+    expect: {alternatives: [root, node], dropped: [nvlink], alloc: 1, pick: root, nodes: [n1, n2], one_root: true}
+  - id: G6
+    kind: generated
+    title: "gen training 8 GPUs, preferred: no root has 8 -> node (n1), count kept at 8"
+    task: {class: training, gpus: 8, locality: preferred}
+    expect: {alternatives: [root, node], dropped: [nvlink], alloc: 1, pick: node, nodes: [n1]}
+  - id: G7
+    kind: generated
+    title: "gen inference 16Gi, preferred: smallest fitting partition (20Gi) on n4"
+    task: {class: inference, gpu_memory_gi: 16, locality: preferred}
+    expect: {alternatives: [partition, share, whole], alloc: 1, pick: partition, nodes: [n4]}
+  - id: G8
+    kind: generated
+    title: "gen inference 50Gi, preferred: no 50Gi slice -> shared GPU on n5 (compute 63)"
+    task: {class: inference, gpu_memory_gi: 50, locality: preferred}
+    expect: {alternatives: [share, whole], dropped: [partition], alloc: 1, pick: share, nodes: [n5]}
+  - id: G9
+    kind: generated
+    title: "gen inference 16Gi, required: partition only"
+    task: {class: inference, gpu_memory_gi: 16, locality: required}
+    expect: {alternatives: [partition], alloc: 1, nodes: [n4]}
+  - id: G10
+    kind: generated
+    title: "gen generic 1 GPU: plain claim"
+    task: {class: generic, gpus: 1}
+    expect: {alternatives: [node], alloc: 1, nodes: [n1, n2, n3]}
+  - id: G11
+    kind: generated
+    title: "gen training 2 GPUs, min_memory 100Gi, required: memory floor unmet (all 80Gi) -> Pending"
+    task: {class: training, gpus: 2, min_memory_gi: 100, locality: required}
+    expect: {alternatives: [root], dropped: [nvlink], alloc: 0}
   - {id: S3a, kind: partition_slice, title: "right-sized slice: 1 partition of 8-24Gi", slices: 1, min_gi: 8, max_gi: 24, claims: 1}
   - {id: S3b, kind: partition_slice, title: "4 small jobs, 1 slice each", slices: 1, min_gi: 8, max_gi: 24, claims: 4}
   - {id: S3c, kind: partition_slice, title: "9 slice claims, only 8 slices exist (1 stays Pending)", slices: 1, min_gi: 8, max_gi: 24, claims: 9}

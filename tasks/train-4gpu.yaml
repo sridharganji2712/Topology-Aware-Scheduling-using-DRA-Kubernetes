@@ -1,0 +1,7 @@
+# Multi-GPU training: GPU-to-GPU bandwidth matters. Prefer one NVLink domain, else one PCIe root, else any.
+#   python3 topo.py gen tasks/train-4gpu.yaml
+task:
+  name: train-4gpu
+  class: training
+  gpus: 4
+  locality: preferred

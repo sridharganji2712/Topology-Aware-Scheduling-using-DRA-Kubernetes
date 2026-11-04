@@ -156,3 +156,12 @@ The immediate next step is a **claim-generator black box**: a task description g
 - It reads the live ResourceSlices to know which attributes and drivers exist, and builds per-driver CEL (OR chains guarded by `device.driver == D &&`, since capacity and attribute domains are driver-specific).
 - Then a scorer that ranks feasible allocations (for example fewer roots, least fragmentation, tightest slice). KEP-5732 covers node-level topology and defers its DRA part, so this thesis work is complementary.
 - Propose the design as short bullets and wait for approval before building.
+
+### Status (2026-11-04): chunk 2 built — `claimgen.py` (approved design)
+- Input: `tasks/*.yaml` task spec (`class: training|io_heavy|inference|generic`, `gpus`, `gpu_memory_gi`, `needs_nic`, `nic_bandwidth_g`, `min_memory_gi`, `locality: required|preferred`). Run: `python3 topo.py gen tasks/train-4gpu.yaml` (live discovery; `--offline` reads topology.yaml).
+- `Caps`: device kinds come from the DeviceClasses (`topo-gpu/nic/part/share`); attributes and memory come from the ResourceSlices. The partition "full" device (each driver's largest size) is not treated as a slice.
+- Ladders: training nvlink → root → node; io_heavy root (GPUs + NIC) → node; inference partition → share (compute proportional) → whole. `preferred` = a `firstAvailable` ladder with constraints on `gpus/<step>`; `required` = only the best enforceable step. The GPU count never changes.
+- NVLink attribute name reserved for the driver patch: `topology.lab.example.com/nvlinkDomain`. It must be ONE shared domain, because matchAttribute needs an identical qualified name on all devices.
+- Golden tests G1–G11 (`kind: generated`): selftest checks alternatives/dropped steps, and G1/G2 are structurally identical to the hand-written S5b/S5d. Live 11/11 PASS (`results-20261104-105918`).
+- Verified live: a constraint on a subrequest that is NOT chosen is ignored (G3, G6 fall back to `gpus/node`).
+- Next chunks: 3 feasibility check with specific reasons (H2) → 4 scorer with enforcement (pinned first alternative) → 5 offline-sim harness, checked live → 6 driver patch.
