@@ -24,6 +24,7 @@ DRIVER_IMAGE_REPO, DRIVER_IMAGE_TAG = "local/dra-example-driver", "lab"
 PCIE = "resource.kubernetes.io/pcieRoot"
 DEFAULT_ROOTS = ["pci0000:00", "pci0000:80"]
 GPU_MEM_GI, GPU_COMPUTE = 80, 100            # fixed by the unpatched driver
+GPU_MODEL = "LATEST-GPU-MODEL"               # fixed by the unpatched driver
 os.environ["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + os.environ["PATH"]
 
 
@@ -157,10 +158,27 @@ def expect(sc, topo):
     if k == "opaque_config":
         ok = sc["node"] in {n.id for n in plain} and topo[sc["node"]].n_gpu >= 2
         return dict(claims=1, alloc=int(ok), nodes={sc["node"]} if ok else set(), running=int(ok))
+    # ---- Phase 1 group C: negative cases (expected infeasible; feasibility still computed from topology)
+    if k == "negative":
+        c = sc["case"]
+        if c == "count":
+            feas = any(n.n_gpu >= sc["gpus"] for n in plain)
+        elif c == "cel_model":
+            feas = bool(plain) and sc["model"] == GPU_MODEL
+        elif c == "class":
+            feas = sc["device_class"] in {d["metadata"]["name"] for d in device_classes(topo)}
+        elif c == "constraint":
+            feas = any(any(g[1] == sc["root"] for g in n.gpus()) and any(x[1] == sc["root"] for x in n.nics())
+                       for n in plain)
+        else:  # all_busy: a held GPU on the node makes allocationMode All impossible
+            feas = False
+        hold = int(c == "all_busy")
+        return dict(claims=1 + hold, alloc=int(feas) + hold, nodes=set(), running=int(feas) + hold)
     die(f"unknown scenario kind {k}")
 
 
-CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config")
+CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config", "negative")
+NEG_CASES = ("count", "cel_model", "class", "constraint", "all_busy")
 
 
 def gpu_matches(sc, g):
@@ -179,6 +197,8 @@ def validate_scenarios(scs):
             die(f"{sc['id']}: cel_attr needs index and/or root")
         if sc["kind"] == "shared_claim" and sc.get("mode") not in ("containers", "pods", "init"):
             die(f"{sc['id']}: shared_claim mode must be containers, pods or init")
+        if sc["kind"] == "negative" and sc.get("case") not in NEG_CASES:
+            die(f"{sc['id']}: negative case must be one of {', '.join(NEG_CASES)}")
 
 
 # ---------------------------------------------------------------- manifests (offline)
@@ -311,6 +331,29 @@ def build_core(sc, topo):
             dict(requests=["sp"], **gpu_config(drv, {"strategy": "SpacePartitioning",
                                                       "spacePartitioningConfig": {"partitionCount": 10}}))]
         return [claim, mk_pod(f"p-{b}-0", {"g": ("claim", f"{b}-0")})]
+    if k == "negative":
+        c = sc["case"]
+        if c == "count":
+            return one([gpu_req("gpus", sc["gpus"])])
+        if c == "cel_model":
+            cel = " || ".join(f'(device.driver == "{n.gpu_driver}" && device.attributes["{n.gpu_driver}"].model == "{sc["model"]}")'
+                              for n in plain) or "false"
+            return one([gpu_req("gpu", cel=cel)])
+        if c == "class":
+            r = gpu_req("gpu")
+            r["exactly"]["deviceClassName"] = sc["device_class"]
+            return one([r])
+        if c == "constraint":
+            dom, attr = PCIE.rsplit("/", 1)
+            reqs = [gpu_req("gpus", cel=f'device.attributes["{dom}"].{attr} == "{sc["root"]}"'),
+                    {"name": "nic", "exactly": {"deviceClassName": "topo-nic", "count": 1}}]
+            return one(reqs, [{"requests": ["gpus", "nic"], "matchAttribute": PCIE}])
+        # all_busy: stage "pre" holds one GPU on the node before the All claim is created
+        cel = f'device.driver == "{topo[sc["node"]].gpu_driver}"'
+        hold = [claim_obj(f"{b}-hold", [gpu_req("gpu", cel=cel)]), mk_pod(f"p-{b}-hold", {"g": ("claim", f"{b}-hold")})]
+        for o in hold:
+            o["metadata"]["labels"]["lab-stage"] = "pre"
+        return hold + one([gpu_req("gpus", cel=cel, all_=True)])
     die(f"build_core: unknown kind {k}")
 
 
@@ -449,7 +492,8 @@ def cmd_selftest(a):
             "S3c": (9, 8, {"n4"}), "S3d": (2, 2, {"n5"}), "S3e": (2, 1, {"n5"})}
     p3 = {"n1", "n2", "n3"}
     want.update({"A1": (1, 1, {"n2"}), "A2": (1, 1, p3), "A3": (1, 1, p3), "A4": (1, 1, p3), "A5": (1, 1, {"n3"}),
-                 "A6": (2, 2, p3), "A7": (1, 1, p3), "A8": (1, 1, p3), "A9": (1, 1, p3), "A10": (1, 1, {"n2"})})
+                 "A6": (2, 2, p3), "A7": (1, 1, p3), "A8": (1, 1, p3), "A9": (1, 1, p3), "A10": (1, 1, {"n2"}),
+                 "C1": (1, 0, set()), "C2": (1, 0, set()), "C3": (1, 0, set()), "C4": (1, 0, set()), "C5": (2, 1, set())})
     scs, bad = load_scenarios(), 0
     validate_scenarios(scs)
     for sc in scs:
@@ -692,9 +736,25 @@ class Live:
     def env(self, pod, container):
         return dict(re.findall(r"^(GPU_DEVICE_[A-Z0-9_]+)=(.*)$", kc("logs", pod, "-c", container, check=False), re.M))
 
-    def why(self, pod):
+    def why(self, pod, n=110):
         conds = self.pods.get(pod, {}).get("status", {}).get("conditions", [])
-        return next((c.get("message", "") for c in conds if c["type"] == "PodScheduled"), "")[:110]
+        return next((c.get("message", "") for c in conds if c["type"] == "PodScheduled"), "")[:n]
+
+
+def unschedulable(pod):
+    """The scheduler tried and gave up (not merely 'not yet scheduled')."""
+    return any(c["type"] == "PodScheduled" and c["status"] == "False" and c.get("reason") == "Unschedulable"
+               for c in pod.get("status", {}).get("conditions", []))
+
+
+def wait_pods(until, timeout):
+    """Poll lab pods until until({name: pod}) is true. -> True if reached."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if until({p["metadata"]["name"]: p for p in kjson("get", "pods", "-l", "lab=test")["items"]}):
+            return True
+        time.sleep(2)
+    return False
 
 
 def env_key(dev):
@@ -755,6 +815,13 @@ def core_checks(sc, topo, lv, pods, claims):
                         got = env.get(f"{env_key(r['device'])}_{key}")
                         if got != val:
                             bad.append(f"{pn}: {r['device']} ({r['request']}) {key}={got}, expected {val}")
+    elif k == "negative" and not (expect(sc, topo)["alloc"] - int(sc["case"] == "all_busy")):
+        for p in pods:
+            pn = p["metadata"]["name"]
+            if p["metadata"]["labels"].get("lab-stage") == "pre":
+                continue
+            if not unschedulable(lv.pods.get(pn, {})):
+                bad.append(f"{pn}: expected PodScheduled=False/Unschedulable, phase {lv.phase(pn)}")
     return bad
 
 
@@ -764,14 +831,21 @@ def run_core(sc, topo, nm, keep=False):
     objs = build_core(sc, topo)
     pods = [o for o in objs if o["kind"] == "Pod"]
     names = [p["metadata"]["name"] for p in pods]
+    pre = [o for o in objs if o["metadata"]["labels"].get("lab-stage") == "pre"]
+    main = [o for o in objs if o not in pre]
     cleanup_test_objects()
-    kapply(objs)
-    deadline = time.time() + (150 if exp["alloc"] else 18)
-    while time.time() < deadline:
-        ph = {p["metadata"]["name"]: p["status"].get("phase") for p in kjson("get", "pods", "-l", "lab=test")["items"]}
-        if sum(ph.get(n) == "Running" for n in names) >= exp["running"] and exp["running"]:
-            break
-        time.sleep(2)
+    if pre:   # setup objects (e.g. a GPU hold) must be Running before the objects under test exist
+        kapply(pre)
+        pre_pods = [o["metadata"]["name"] for o in pre if o["kind"] == "Pod"]
+        wait_pods(lambda ps: all(ps.get(n, {}).get("status", {}).get("phase") == "Running" for n in pre_pods), 150)
+    kapply(main)
+    targets = [o["metadata"]["name"] for o in main if o["kind"] == "Pod"]
+    if sc["kind"] == "negative":   # settle = the scheduler has decided on every target pod
+        wait_pods(lambda ps: all(ps.get(n, {}).get("status", {}).get("phase") == "Running" or unschedulable(ps.get(n, {}))
+                                 for n in targets), 90)
+    else:
+        wait_pods(lambda ps: exp["running"] and sum(ps.get(n, {}).get("status", {}).get("phase") == "Running"
+                                                    for n in names) >= exp["running"], 150 if exp["alloc"] else 18)
     lv = Live(nm)
     rows, notes, ok = [], [], True
     claims = {}
@@ -785,7 +859,8 @@ def run_core(sc, topo, nm, keep=False):
                 claims[cn] = res
             want_devs |= {r["device"] for r in res}
             if not res:
-                rows.append(f"{pn}: {lv.phase(pn)}  claim {cn or '?'} not allocated  {lv.why(pn)}")
+                rows.append(f"{pn}: {lv.phase(pn)}  claim {cn or '?'} not allocated  "
+                            f"{lv.why(pn, 400 if sc['kind'] == 'negative' else 110)}")
                 continue
             node = lv.node(res)
             rows.append(f"{pn}: {lv.phase(pn)} on {node} (claim {cn}): "

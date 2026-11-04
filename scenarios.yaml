@@ -40,6 +40,12 @@ scenarios:
   - {id: A8, kind: shared_claim, title: "one claim shared by 2 pods", mode: pods}
   - {id: A9, kind: shared_claim, title: "one claim shared by an init container and the main container", mode: init}
   - {id: A10, kind: opaque_config, title: "opaque driver config: TimeSlicing on one GPU, SpacePartitioning(10) on another", node: n2}
+  # ---- Phase 1, group C: negative cases. Must stay Pending with PodScheduled=Unschedulable (scheduler reason recorded).
+  - {id: C1, kind: negative, case: count, title: "9 GPUs in one claim (largest node has 8)", gpus: 9}
+  - {id: C2, kind: negative, case: cel_model, title: "CEL model == H100 (every mock GPU is LATEST-GPU-MODEL)", model: H100}
+  - {id: C3, kind: negative, case: class, title: "DeviceClass that does not exist", device_class: topo-missing}
+  - {id: C4, kind: negative, case: constraint, title: "GPU on pci0000:10 + NIC with matchAttribute (no NIC on :10)", root: "pci0000:10"}
+  - {id: C5, kind: negative, case: all_busy, title: "allocationMode All on n2 while 1 of its GPUs is held", node: n2}
   - {id: S3a, kind: partition_slice, title: "right-sized slice: 1 partition of 8-24Gi", slices: 1, min_gi: 8, max_gi: 24, claims: 1}
   - {id: S3b, kind: partition_slice, title: "4 small jobs, 1 slice each", slices: 1, min_gi: 8, max_gi: 24, claims: 4}
   - {id: S3c, kind: partition_slice, title: "9 slice claims, only 8 slices exist (1 stays Pending)", slices: 1, min_gi: 8, max_gi: 24, claims: 9}

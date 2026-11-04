@@ -1,0 +1,58 @@
+[
+  {
+    "id": "C1",
+    "title": "9 GPUs in one claim (largest node has 8)",
+    "ok": true,
+    "expected": "0/1 allocated, 0 running",
+    "got": "0/1 allocated, 0 running",
+    "rows": [
+      "p-c1-0: Pending  claim c1-0 not allocated  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for scheduling."
+    ],
+    "notes": []
+  },
+  {
+    "id": "C2",
+    "title": "CEL model == H100 (every mock GPU is LATEST-GPU-MODEL)",
+    "ok": true,
+    "expected": "0/1 allocated, 0 running",
+    "got": "0/1 allocated, 0 running",
+    "rows": [
+      "p-c2-0: Pending  claim c2-0 not allocated  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for scheduling."
+    ],
+    "notes": []
+  },
+  {
+    "id": "C3",
+    "title": "DeviceClass that does not exist",
+    "ok": true,
+    "expected": "0/1 allocated, 0 running",
+    "got": "0/1 allocated, 0 running",
+    "rows": [
+      "p-c3-0: Pending  claim c3-0 not allocated  0/6 nodes are available: request gpu: device class topo-missing does not exist. preemption: 0/6 nodes are available: 6 Preemption is not helpful for scheduling."
+    ],
+    "notes": []
+  },
+  {
+    "id": "C4",
+    "title": "GPU on pci0000:10 + NIC with matchAttribute (no NIC on :10)",
+    "ok": true,
+    "expected": "0/1 allocated, 0 running",
+    "got": "0/1 allocated, 0 running",
+    "rows": [
+      "p-c4-0: Pending  claim c4-0 not allocated  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for scheduling."
+    ],
+    "notes": []
+  },
+  {
+    "id": "C5",
+    "title": "allocationMode All on n2 while 1 of its GPUs is held",
+    "ok": true,
+    "expected": "1/2 allocated, 1 running",
+    "got": "1/2 allocated, 1 running",
+    "rows": [
+      "p-c5-hold: Running on n2 (claim c5-hold): gpu=gpu-0@pci0000:00",
+      "p-c5-0: Pending  claim c5-0 not allocated  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for scheduling."
+    ],
+    "notes": []
+  }
+]

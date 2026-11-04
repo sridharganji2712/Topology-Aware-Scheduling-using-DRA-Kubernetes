@@ -61,7 +61,21 @@ Phase 1 capability matrix, group A (core claim shapes; `run_core` in `topo.py`, 
 | A7/A8/A9 | `shared_claim` | One claim shared by 2 containers / 2 pods / init + main container | Same GPU visible everywhere; A8 pods on one node, `reservedFor` = 2 |
 | A10 | `opaque_config` | GpuConfig: TimeSlicing(Long) + SpacePartitioning(10) | The driver injects the matching `GPU_DEVICE_*_SHARING_STRATEGY` env |
 
-Every group A check also confirms that each container's `GPU_DEVICE_*` env equals the claim's allocated devices. Groups B (advanced on-by-default features) and C (negative cases) are next; group D (alpha gates) is deferred.
+Every group A check also confirms that each container's `GPU_DEVICE_*` env equals the claim's allocated devices.
+
+Group C (negative cases, kind `negative`). Each must stay Pending with `PodScheduled=False/Unschedulable`. All 5 passed live on 2026-11-04 (`results-20261104-052147`):
+
+| ID | Case | Scheduler message |
+|---|---|---|
+| C1 | 9 GPUs in one claim (max node has 8) | generic "cannot allocate all claims" |
+| C2 | CEL `model == "H100"` | generic |
+| C3 | DeviceClass `topo-missing` | specific: "device class topo-missing does not exist" |
+| C4 | GPU on `pci0000:10` + NIC with `matchAttribute` (no NIC on :10) | generic |
+| C5 | `allocationMode: All` on n2 while 1 GPU is held (stage `pre` in `run_core`) | generic |
+
+Finding: apart from a missing DeviceClass, the scheduler never says WHICH request, selector or constraint failed. The claim generator must check feasibility itself from the ResourceSlices to explain a rejection.
+
+Group B (advanced on-by-default features) is next; group D (alpha gates) is deferred.
 
 - **Parked until a driver patch** (the driver cannot express them): scenario 1 (NVLink domain) and scenario 4 (mixed generation / model / memory tiers). A patch would add NVLink, model, memory and NUMA attributes through a topology file.
 - Capacity claims must request compute in proportion to memory (16Gi -> "20", 48Gi -> "60"). Otherwise a memory-only request defaults to full compute and consumes the whole GPU.
