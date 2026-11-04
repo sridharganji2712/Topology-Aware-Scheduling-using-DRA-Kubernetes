@@ -46,6 +46,27 @@ scenarios:
   - {id: C3, kind: negative, case: class, title: "DeviceClass that does not exist", device_class: topo-missing}
   - {id: C4, kind: negative, case: constraint, title: "GPU on pci0000:10 + NIC with matchAttribute (no NIC on :10)", root: "pci0000:10"}
   - {id: C5, kind: negative, case: all_busy, title: "allocationMode All on n2 while 1 of its GPUs is held", node: n2}
+  # ---- Phase 1, group B (batch 1): advanced features, on by default, no driver change
+  - id: B1a
+    kind: first_available
+    title: "firstAvailable fallback: [H100, any GPU] -> 2nd choice"
+    alternatives: [{name: h100, model: H100}, {name: any}]
+  - id: B1b
+    kind: first_available
+    title: "firstAvailable preference: [LATEST-GPU-MODEL, any GPU] -> 1st choice"
+    alternatives: [{name: latest, model: LATEST-GPU-MODEL}, {name: any}]
+  - id: B1c
+    kind: first_available
+    title: "firstAvailable + topology: [5 GPUs, else 2 GPUs] + NIC on one root -> 'two'"
+    nic: true
+    alternatives: [{name: five, count: 5}, {name: two, count: 2}]
+  - {id: B2a, kind: admin_access, labeled: true, node: n2, title: "admin access: All on n2 while its GPUs are held (labelled namespace)"}
+  - {id: B2b, kind: admin_access, labeled: false, node: n2, reject: "admin-access", title: "admin access in an unlabelled namespace: API must reject"}
+  - {id: B3a, kind: taint, mode: noschedule, node: n2, title: "DeviceTaintRule NoSchedule on n2: tolerating claim runs, other Unschedulable"}
+  - {id: B3b, kind: taint, mode: noexecute, node: n2, title: "DeviceTaintRule NoExecute on n2: running pod without toleration evicted"}
+  - {id: B3c, kind: taint, mode: toleration_seconds, seconds: 20, node: n2, title: "NoExecute with tolerationSeconds 20: evicted after ~20s, not before"}
+  - {id: B8a, kind: nic_share, node: n2, claims: [[10, 5], [5, 5]], title: "NIC bandwidth: 10G/5G + 5G/5G share n2's one NIC"}
+  - {id: B8b, kind: nic_share, node: n2, claims: [[60, 10], [60, 10]], title: "NIC bandwidth: 2 x 60G ingress on a 100G NIC -> 1 Pending"}
   - {id: S3a, kind: partition_slice, title: "right-sized slice: 1 partition of 8-24Gi", slices: 1, min_gi: 8, max_gi: 24, claims: 1}
   - {id: S3b, kind: partition_slice, title: "4 small jobs, 1 slice each", slices: 1, min_gi: 8, max_gi: 24, claims: 4}
   - {id: S3c, kind: partition_slice, title: "9 slice claims, only 8 slices exist (1 stays Pending)", slices: 1, min_gi: 8, max_gi: 24, claims: 9}

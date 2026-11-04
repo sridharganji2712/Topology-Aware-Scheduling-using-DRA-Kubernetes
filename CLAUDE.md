@@ -75,7 +75,25 @@ Group C (negative cases, kind `negative`). Each must stay Pending with `PodSched
 
 Finding: apart from a missing DeviceClass, the scheduler never says WHICH request, selector or constraint failed. The claim generator must check feasibility itself from the ResourceSlices to explain a rejection.
 
-Group B (advanced on-by-default features) is next; group D (alpha gates) is deferred.
+Group B batch 1 (advanced on-by-default features, no driver change). All 10 passed live on 2026-11-04 (`results-20261104-053331`, B3c re-run `results-20261104-053514`):
+
+| ID | Kind | What | Result |
+|---|---|---|---|
+| B1a/b | `first_available` | [H100, any] / [LATEST-GPU-MODEL, any] | Fallback picks `gpus/any`; preference picks `gpus/latest` |
+| B1c | `first_available` | [5 GPUs, else 2] + NIC, `matchAttribute` pcieRoot | `gpus/two`: 2 GPUs + NIC on one root (n1 :00) |
+| B2a | `admin_access` | All of n2's GPUs held, then an `adminAccess` All claim in namespace `lab-admin` (labelled) | Allocated on the SAME in-use GPUs; `DRA_ADMIN_ACCESS=true` |
+| B2b | `admin_access` | Same claim, unlabelled namespace (`reject:`) | The API forbids it: needs the `resource.kubernetes.io/admin-access: true` label |
+| B3a | `taint` noschedule | DeviceTaintRule NoSchedule on n2 | Tolerating claim Running; the other Unschedulable |
+| B3b | `taint` noexecute | Taint after 2 pods run | Non-tolerating pod evicted within about 1s; tolerating pod keeps running |
+| B3c | `taint` toleration_seconds | `tolerationSeconds: 20` | Alive at 10s; evicted 21.6s after the taint (2s poll). Measured from the server's `timeAdded`, which has whole-second precision: timing from the client clock gave a false FAIL |
+| B8a/b | `nic_share` | 10G/5G + 5G/5G on n2's NIC / 2 x 60G ingress | Both share nic-0, and the injected `NET_DEVICE_0_*_RATE` matches / second claim Unschedulable |
+
+Notes:
+- `DeviceTaintRule` is served as `resource.k8s.io/v1` on 1.37; the upstream examples still say `v1beta2`.
+- Cleanup now uses `-A` and deletes `devicetaintrule` too: a leftover taint would silently break later n2 scenarios.
+- B2 uses namespaces `lab-admin` / `lab-noadmin`, which are left in place.
+
+Next, group B batch 2 needs per-node driver switches: extended resource, device status, health, binding conditions, partitions plus multiple allocations. Group D (alpha gates) is deferred.
 
 - **Parked until a driver patch** (the driver cannot express them): scenario 1 (NVLink domain) and scenario 4 (mixed generation / model / memory tiers). A patch would add NVLink, model, memory and NUMA attributes through a topology file.
 - Capacity claims must request compute in proportion to memory (16Gi -> "20", 48Gi -> "60"). Otherwise a memory-only request defaults to full compute and consumes the whole GPU.

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "B3c",
+    "title": "NoExecute with tolerationSeconds 20: evicted after ~20s, not before",
+    "ok": true,
+    "expected": "alive at 10s, evicted >= 20s after taint",
+    "got": "alive at 10s: True, evicted 21.6s after taint",
+    "rows": [
+      "taint timeAdded=2026-11-04T05:34:52Z (client sent it -0.19s from its own clock start)",
+      "p-b3c-0 (tolerates NoExecute for 20s): at 10s Running; evicted 21.6s after timeAdded (21.4s on client clock; 2s poll)"
+    ],
+    "notes": []
+  }
+]

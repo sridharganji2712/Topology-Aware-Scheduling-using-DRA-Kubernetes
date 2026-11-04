@@ -174,11 +174,48 @@ def expect(sc, topo):
             feas = False
         hold = int(c == "all_busy")
         return dict(claims=1 + hold, alloc=int(feas) + hold, nodes=set(), running=int(feas) + hold)
+    # ---- Phase 1 group B: advanced features that are on by default
+    if k == "first_available":
+        pick = next((a["name"] for a in sc["alternatives"] if alt_feasible(sc, a, plain)), None)
+        return dict(claims=1, alloc=int(bool(pick)), nodes=set(), running=int(bool(pick)), pick=pick)
+    if k == "admin_access":   # a normal hold of every GPU on the node, then the admin claim on the same GPUs
+        n = int(sc["labeled"])
+        return dict(claims=1 + n, alloc=1 + n, nodes={sc["node"]}, running=1 + n)
+    if k == "nic_share":
+        cap = [[NIC_GBPS, NIC_GBPS] for _ in range(topo[sc["node"]].n_nic)]
+        placed = 0
+        for ig, eg in sc["claims"]:
+            for c in cap:
+                if c[0] >= ig and c[1] >= eg:
+                    c[0] -= ig; c[1] -= eg; placed += 1
+                    break
+        return dict(claims=len(sc["claims"]), alloc=placed, nodes={sc["node"]} if placed else set(), running=placed)
+    if k == "taint":
+        n = {"noschedule": (2, 1), "noexecute": (2, 2), "toleration_seconds": (1, 1)}[sc["mode"]]
+        return dict(claims=n[0], alloc=n[1], nodes={sc["node"]}, running=n[1])
     die(f"unknown scenario kind {k}")
 
 
-CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config", "negative")
+CORE_KINDS = ("alloc_all", "multi_request", "cel_attr", "claim_template", "shared_claim", "opaque_config", "negative",
+              "first_available", "admin_access", "nic_share", "taint")
 NEG_CASES = ("count", "cel_model", "class", "constraint", "all_busy")
+TAINT_MODES = ("noschedule", "noexecute", "toleration_seconds")
+NIC_GBPS = 100                                # fixed by the unpatched driver (ingress and egress each)
+TAINT_KEY = "lab.example.com/unhealthy"
+
+
+def alt_feasible(sc, a, plain):
+    """first_available: can alternative a (count, optional model) be met on an empty cluster?"""
+    if a.get("model") and a["model"] != GPU_MODEL:
+        return False
+    c = a.get("count", 1)
+    for n in plain:
+        if not sc.get("nic"):
+            if n.n_gpu >= c:
+                return True
+        elif any(sum(g[1] == r for g in n.gpus()) >= c and any(x[1] == r for x in n.nics()) for r in {g[1] for g in n.gpus()}):
+            return True
+    return False
 
 
 def gpu_matches(sc, g):
@@ -199,6 +236,8 @@ def validate_scenarios(scs):
             die(f"{sc['id']}: shared_claim mode must be containers, pods or init")
         if sc["kind"] == "negative" and sc.get("case") not in NEG_CASES:
             die(f"{sc['id']}: negative case must be one of {', '.join(NEG_CASES)}")
+        if sc["kind"] == "taint" and sc.get("mode") not in TAINT_MODES:
+            die(f"{sc['id']}: taint mode must be one of {', '.join(TAINT_MODES)}")
 
 
 # ---------------------------------------------------------------- manifests (offline)
@@ -292,11 +331,78 @@ def gpu_config(driver, sharing):
         "apiVersion": "gpu.resource.example.com/v1alpha1", "kind": "GpuConfig", "sharing": sharing}}}
 
 
+def model_cel(plain, model):
+    return " || ".join(f'(device.driver == "{n.gpu_driver}" && device.attributes["{n.gpu_driver}"].model == "{model}")'
+                       for n in plain) or "false"
+
+
+def staged(objs, stage="pre"):
+    for o in objs:
+        o["metadata"].setdefault("labels", {})["lab-stage"] = stage
+    return objs
+
+
+def taint_rule(name, driver, effect):
+    return {"apiVersion": "resource.k8s.io/v1", "kind": "DeviceTaintRule", "metadata": {"name": name, "labels": {"lab": "test"}},
+            "spec": {"deviceSelector": {"driver": driver}, "taint": {"key": TAINT_KEY, "value": "true", "effect": effect}}}
+
+
+def tolerate(req, effect, seconds=None):
+    t = {"key": TAINT_KEY, "operator": "Equal", "value": "true", "effect": effect}
+    if seconds is not None:
+        t["tolerationSeconds"] = seconds
+    req["exactly"]["tolerations"] = [t]
+    return req
+
+
 def build_core(sc, topo):
-    """-> list of objects (claims/templates/pods) for a group A scenario. Pods are the objects with kind Pod."""
+    """-> list of objects for a Phase 1 scenario. Objects labelled lab-stage=pre are applied (and their pods
+    brought to Running) before the rest."""
     k, b = sc["kind"], sc["id"].lower()
     plain = [n for n in topo.values() if n.mode == "plain"]
-    one = lambda reqs, cons=None: [claim_obj(f"{b}-0", reqs, cons), mk_pod(f"p-{b}-0", {"g": ("claim", f"{b}-0")})]
+    one = lambda reqs, cons=None, i=0: [claim_obj(f"{b}-{i}", reqs, cons), mk_pod(f"p-{b}-{i}", {"g": ("claim", f"{b}-{i}")})]
+    if k == "first_available":
+        subs = []
+        for a in sc["alternatives"]:
+            s = {"name": a["name"], "deviceClassName": "topo-gpu", "count": a.get("count", 1)}
+            if a.get("model"):
+                s["selectors"] = [{"cel": {"expression": model_cel(plain, a["model"])}}]
+            subs.append(s)
+        reqs, cons = [{"name": "gpus", "firstAvailable": subs}], None
+        if sc.get("nic"):
+            reqs.append({"name": "nic", "exactly": {"deviceClassName": "topo-nic", "count": 1}})
+            cons = [{"requests": ["gpus", "nic"], "matchAttribute": PCIE}]
+        return one(reqs, cons)
+    if k == "admin_access":
+        ns = "lab-admin" if sc["labeled"] else "lab-noadmin"
+        nsobj = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": ns, "labels": (
+            {"resource.kubernetes.io/admin-access": "true"} if sc["labeled"] else {})}}
+        cel = f'device.driver == "{topo[sc["node"]].gpu_driver}"'
+        hold = one([gpu_req("gpus", cel=cel, all_=True)], i="hold")
+        req = gpu_req("gpus", cel=cel, all_=True)
+        req["exactly"]["adminAccess"] = True
+        main = one([req])
+        for o in main:
+            o["metadata"]["namespace"] = ns
+        return staged([nsobj] + hold) + main
+    if k == "nic_share":
+        drv, out = topo[sc["node"]].nic_driver, []
+        for i, (ig, eg) in enumerate(sc["claims"]):
+            out += one([{"name": "nic", "exactly": {
+                "deviceClassName": "topo-nic", "selectors": [{"cel": {"expression": f'device.driver == "{drv}"'}}],
+                "capacity": {"requests": {"ingressBandwidth": f"{ig}G", "egressBandwidth": f"{eg}G"}}}}], i=i)
+        return out
+    if k == "taint":
+        drv = topo[sc["node"]].gpu_driver
+        cel = f'device.driver == "{drv}"'
+        if sc["mode"] == "noschedule":   # taint first, then one claim without and one with a toleration
+            return (staged([taint_rule(f"{b}-rule", drv, "NoSchedule")])
+                    + one([gpu_req("gpu", cel=cel)], i=0) + one([tolerate(gpu_req("gpu", cel=cel), "NoSchedule")], i=1))
+        if sc["mode"] == "noexecute":    # two running pods, then the taint
+            return (staged(one([gpu_req("gpu", cel=cel)], i=0) + one([tolerate(gpu_req("gpu", cel=cel), "NoExecute")], i=1))
+                    + [taint_rule(f"{b}-rule", drv, "NoExecute")])
+        return (staged(one([tolerate(gpu_req("gpu", cel=cel), "NoExecute", sc["seconds"])], i=0))
+                + [taint_rule(f"{b}-rule", drv, "NoExecute")])
     if k == "alloc_all":
         cel = f'device.driver == "{topo[sc["node"]].gpu_driver}"' if sc.get("node") else None
         return one([gpu_req("gpus", cel=cel, all_=True)])
@@ -336,9 +442,7 @@ def build_core(sc, topo):
         if c == "count":
             return one([gpu_req("gpus", sc["gpus"])])
         if c == "cel_model":
-            cel = " || ".join(f'(device.driver == "{n.gpu_driver}" && device.attributes["{n.gpu_driver}"].model == "{sc["model"]}")'
-                              for n in plain) or "false"
-            return one([gpu_req("gpu", cel=cel)])
+            return one([gpu_req("gpu", cel=model_cel(plain, sc["model"]))])
         if c == "class":
             r = gpu_req("gpu")
             r["exactly"]["deviceClassName"] = sc["device_class"]
@@ -350,10 +454,7 @@ def build_core(sc, topo):
             return one(reqs, [{"requests": ["gpus", "nic"], "matchAttribute": PCIE}])
         # all_busy: stage "pre" holds one GPU on the node before the All claim is created
         cel = f'device.driver == "{topo[sc["node"]].gpu_driver}"'
-        hold = [claim_obj(f"{b}-hold", [gpu_req("gpu", cel=cel)]), mk_pod(f"p-{b}-hold", {"g": ("claim", f"{b}-hold")})]
-        for o in hold:
-            o["metadata"]["labels"]["lab-stage"] = "pre"
-        return hold + one([gpu_req("gpus", cel=cel, all_=True)])
+        return staged(one([gpu_req("gpu", cel=cel)], i="hold")) + one([gpu_req("gpus", cel=cel, all_=True)])
     die(f"build_core: unknown kind {k}")
 
 
@@ -493,20 +594,25 @@ def cmd_selftest(a):
     p3 = {"n1", "n2", "n3"}
     want.update({"A1": (1, 1, {"n2"}), "A2": (1, 1, p3), "A3": (1, 1, p3), "A4": (1, 1, p3), "A5": (1, 1, {"n3"}),
                  "A6": (2, 2, p3), "A7": (1, 1, p3), "A8": (1, 1, p3), "A9": (1, 1, p3), "A10": (1, 1, {"n2"}),
-                 "C1": (1, 0, set()), "C2": (1, 0, set()), "C3": (1, 0, set()), "C4": (1, 0, set()), "C5": (2, 1, set())})
+                 "C1": (1, 0, set()), "C2": (1, 0, set()), "C3": (1, 0, set()), "C4": (1, 0, set()), "C5": (2, 1, set()),
+                 "B1a": (1, 1, set()), "B1b": (1, 1, set()), "B1c": (1, 1, set()),
+                 "B2a": (2, 2, {"n2"}), "B2b": (1, 1, {"n2"}),
+                 "B3a": (2, 1, {"n2"}), "B3b": (2, 2, {"n2"}), "B3c": (1, 1, {"n2"}),
+                 "B8a": (2, 2, {"n2"}), "B8b": (2, 1, {"n2"})})
+    picks = {"B1a": "any", "B1b": "latest", "B1c": "two"}
     scs, bad = load_scenarios(), 0
     validate_scenarios(scs)
     for sc in scs:
         e = expect(sc, topo)
         got = (e["claims"], e["alloc"], e["nodes"])
-        ok = got == want[sc["id"]]
+        ok = got == want[sc["id"]] and (sc["id"] not in picks or e.get("pick") == picks[sc["id"]])
         bad += not ok
         print(f"[{'ok' if ok else 'BAD'}] {sc['id']} {got}" + ("" if ok else f" expected {want[sc['id']]}"))
         if sc["kind"] in CORE_KINDS:
             objs = build_core(sc, topo)
             assert any(o["kind"] == "Pod" for o in objs), sc["id"]
             for o in objs:
-                assert sc["id"].lower() + "-" in o["metadata"]["name"], o["metadata"]["name"]
+                assert o["kind"] == "Namespace" or sc["id"].lower() + "-" in o["metadata"]["name"], o["metadata"]["name"]
             continue
         for c in build_claims(sc, topo):
             assert c["metadata"]["name"].startswith(sc["id"].lower()), c
@@ -621,7 +727,10 @@ def cmd_show(a):
 
 
 def cleanup_test_objects():
-    kc("delete", "pod,resourceclaim,resourceclaimtemplate", "-l", "lab=test", "--wait=true", "--timeout=120s", "--ignore-not-found", check=False)
+    # -A: admin-access scenarios use their own namespace. DeviceTaintRules are cluster-scoped and MUST go,
+    # otherwise a leftover taint breaks every later scenario on that node.
+    kc("delete", "pod,resourceclaim,resourceclaimtemplate,devicetaintrule", "-A", "-l", "lab=test",
+       "--wait=true", "--timeout=120s", "--ignore-not-found", check=False)
 
 
 def run_fragmentation(sc, topo, nm, keep=False):
@@ -709,8 +818,8 @@ class Live:
     def __init__(self, nm):
         self.inv = {v: k for k, v in nm.items()}
         self.slices = live_slices()
-        self.pods = {p["metadata"]["name"]: p for p in kjson("get", "pods", "-l", "lab=test")["items"]}
-        self.claims = {c["metadata"]["name"]: c for c in kjson("get", "resourceclaims")["items"]}
+        self.pods = {p["metadata"]["name"]: p for p in kjson("get", "pods", "-A", "-l", "lab=test")["items"]}
+        self.claims = {c["metadata"]["name"]: c for c in kjson("get", "resourceclaims", "-A")["items"]}
 
     def phase(self, pod):
         return self.pods.get(pod, {}).get("status", {}).get("phase", "Missing")
@@ -734,7 +843,10 @@ class Live:
         return self.slices.get((r["driver"], r["pool"], r["device"]), {}).get("root")
 
     def env(self, pod, container):
-        return dict(re.findall(r"^(GPU_DEVICE_[A-Z0-9_]+)=(.*)$", kc("logs", pod, "-c", container, check=False), re.M))
+        """All KEY=VALUE lines the container printed with `env`."""
+        ns = self.pods.get(pod, {}).get("metadata", {}).get("namespace", "default")
+        logs = kc("logs", "-n", ns, pod, "-c", container, check=False)
+        return dict(re.findall(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", logs, re.M))
 
     def why(self, pod, n=110):
         conds = self.pods.get(pod, {}).get("status", {}).get("conditions", [])
@@ -751,7 +863,7 @@ def wait_pods(until, timeout):
     """Poll lab pods until until({name: pod}) is true. -> True if reached."""
     t0 = time.time()
     while time.time() - t0 < timeout:
-        if until({p["metadata"]["name"]: p for p in kjson("get", "pods", "-l", "lab=test")["items"]}):
+        if until({p["metadata"]["name"]: p for p in kjson("get", "pods", "-A", "-l", "lab=test")["items"]}):
             return True
         time.sleep(2)
     return False
@@ -760,6 +872,26 @@ def wait_pods(until, timeout):
 def env_key(dev):
     """Driver's env prefix for a device: gpu-0-partition-1 -> GPU_DEVICE_0_PARTITION_1."""
     return "GPU_DEVICE_" + dev[4:].upper().replace("-", "_")
+
+
+def env_devices(env):
+    """Devices the driver injected into a container. GPUs: GPU_DEVICE_<id>=gpu-...;
+    NICs: <CLASS>_DEVICE_NIC_<n>_RESOURCE_CLAIM=<uid> (written by the kubelet plugin's CDI handler)."""
+    gpus = {v for k, v in env.items() if k.startswith("GPU_DEVICE_") and v.startswith("gpu-")}
+    nics = {"nic-" + m.group(1) for k in env for m in [re.fullmatch(r"[A-Z]+_DEVICE_NIC_(\d+)_RESOURCE_CLAIM", k)] if m}
+    return gpus | nics
+
+
+def qdec(v):
+    """Decimal-SI quantity -> float ('10G' -> 1e10)."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kMGT]?)", str(v))
+    return float(m.group(1)) * {"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}[m.group(2)] if m else None
+
+
+def gone_or_evicted(pod):
+    """Pod deleted, being deleted, or terminated: what a NoExecute eviction looks like."""
+    return (not pod or bool(pod.get("metadata", {}).get("deletionTimestamp"))
+            or pod.get("status", {}).get("phase") in ("Failed", "Succeeded"))
 
 
 def core_checks(sc, topo, lv, pods, claims):
@@ -822,6 +954,55 @@ def core_checks(sc, topo, lv, pods, claims):
                 continue
             if not unschedulable(lv.pods.get(pn, {})):
                 bad.append(f"{pn}: expected PodScheduled=False/Unschedulable, phase {lv.phase(pn)}")
+    elif k == "first_available":
+        exp = expect(sc, topo)
+        alt = next(a for a in sc["alternatives"] if a["name"] == exp["pick"]) if exp["pick"] else None
+        for cn, res in allocated.items():
+            gpus = [r for r in res if r["request"].startswith("gpus")]
+            chosen = {r["request"] for r in gpus}
+            if alt and chosen != {f"gpus/{alt['name']}"}:
+                bad.append(f"{cn}: chose {sorted(chosen)}, expected gpus/{alt['name']}")
+            if alt and len(gpus) != alt.get("count", 1):
+                bad.append(f"{cn}: got {len(gpus)} GPUs, alternative {alt['name']} asks {alt.get('count', 1)}")
+            if sc.get("nic") and len({lv.root(r) for r in res}) != 1:
+                bad.append(f"{cn}: GPUs + NIC span roots {sorted(map(str, {lv.root(r) for r in res}))}")
+    elif k == "admin_access":
+        hold = set()
+        for cn, res in allocated.items():
+            if cn.endswith("-hold"):
+                hold = {(r["pool"], r["device"]) for r in res}
+        for cn, res in allocated.items():
+            if cn.endswith("-hold"):
+                continue
+            if not all(r.get("adminAccess") for r in res):
+                bad.append(f"{cn}: allocation results lack adminAccess=true")
+            if {(r["pool"], r["device"]) for r in res} != hold:
+                bad.append(f"{cn}: admin claim got different GPUs than the held ones (expected the SAME, in-use GPUs)")
+        for p in pods:
+            pn = p["metadata"]["name"]
+            if not pn.endswith("-hold") and lv.phase(pn) == "Running":
+                v = lv.env(pn, "c").get("DRA_ADMIN_ACCESS")
+                if v != "true":
+                    bad.append(f"{pn}: DRA_ADMIN_ACCESS={v}, expected true")
+    elif k == "nic_share":
+        devs = set()
+        for i, (ig, eg) in enumerate(sc["claims"]):
+            cn, pn = f"{sc['id'].lower()}-{i}", f"p-{sc['id'].lower()}-{i}"
+            for r in claims.get(cn, []):
+                devs.add((r["pool"], r["device"]))
+                cc = r.get("consumedCapacity") or {}
+                for key, gb in (("ingressBandwidth", ig), ("egressBandwidth", eg)):
+                    if qdec(cc.get(key)) != gb * 1e9:
+                        bad.append(f"{cn}: consumed {key}={cc.get(key)}, requested {gb}G")
+                if lv.phase(pn) == "Running":
+                    env = lv.env(pn, "c")
+                    n = r["device"][4:]
+                    for key, gb in (("INGRESS_RATE", ig), ("EGRESS_RATE", eg)):
+                        got = env.get(f"NET_DEVICE_{n}_{key}")
+                        if got is None or float(got) != gb * 1e9:
+                            bad.append(f"{pn}: NET_DEVICE_{n}_{key}={got}, expected {int(gb * 1e9)}")
+        if topo[sc["node"]].n_nic == 1 and len(devs) > 1:
+            bad.append(f"claims landed on {len(devs)} devices, node has 1 NIC")
     return bad
 
 
@@ -838,14 +1019,20 @@ def run_core(sc, topo, nm, keep=False):
         kapply(pre)
         pre_pods = [o["metadata"]["name"] for o in pre if o["kind"] == "Pod"]
         wait_pods(lambda ps: all(ps.get(n, {}).get("status", {}).get("phase") == "Running" for n in pre_pods), 150)
+    if sc.get("reject"):   # the API server itself must refuse the objects under test
+        r = sh(["kubectl", "--context", CTX, "apply", "-f", "-"], check=False,
+               inp=json.dumps({"apiVersion": "v1", "kind": "List", "items": main}))
+        msg = (r.stderr or r.stdout).strip().replace("\n", " ")
+        ok = r.returncode != 0 and sc["reject"] in msg
+        if not keep:
+            cleanup_test_objects()
+        return dict(id=sc["id"], title=sc["title"], ok=ok, expected=f"API rejects (message has '{sc['reject']}')",
+                    got="rejected" if r.returncode else "ACCEPTED", rows=[f"API: {msg[:400]}"], notes=[])
     kapply(main)
     targets = [o["metadata"]["name"] for o in main if o["kind"] == "Pod"]
-    if sc["kind"] == "negative":   # settle = the scheduler has decided on every target pod
-        wait_pods(lambda ps: all(ps.get(n, {}).get("status", {}).get("phase") == "Running" or unschedulable(ps.get(n, {}))
-                                 for n in targets), 90)
-    else:
-        wait_pods(lambda ps: exp["running"] and sum(ps.get(n, {}).get("status", {}).get("phase") == "Running"
-                                                    for n in names) >= exp["running"], 150 if exp["alloc"] else 18)
+    # settle = the scheduler has decided on every target pod (Running, or tried and marked Unschedulable)
+    wait_pods(lambda ps: all(ps.get(n, {}).get("status", {}).get("phase") == "Running" or unschedulable(ps.get(n, {}))
+                             for n in targets), 150)
     lv = Live(nm)
     rows, notes, ok = [], [], True
     claims = {}
@@ -867,12 +1054,14 @@ def run_core(sc, topo, nm, keep=False):
                         + ", ".join(f"{r['request']}={r['device']}@{lv.root(r)}" for r in res))
             if exp["nodes"] and node not in exp["nodes"]:
                 ok = False; notes.append(f"{cn}: node {node} not in expected {sorted(exp['nodes'])}")
-        if lv.phase(pn) == "Running":     # CDI injection: every container must see exactly the claim's GPUs
+        if lv.phase(pn) == "Running":     # CDI injection: every container must see exactly the claim's devices
             ctrs = [c["name"] for c in p["spec"].get("initContainers", []) + p["spec"]["containers"]]
             for c in ctrs:
-                got = {v for v in lv.env(pn, c).values() if v.startswith("gpu-")}
+                got = env_devices(lv.env(pn, c))
                 if got != want_devs:
                     ok = False; notes.append(f"{pn}/{c}: env shows {sorted(got)}, allocated {sorted(want_devs)}")
+        elif pn in targets and not unschedulable(lv.pods.get(pn, {})):
+            ok = False; notes.append(f"{pn}: neither Running nor Unschedulable (phase {lv.phase(pn)})")
     n_alloc = sum(bool(r) for r in claims.values())
     n_run = sum(lv.phase(n) == "Running" for n in names)
     if n_alloc != exp["alloc"]:
@@ -889,9 +1078,83 @@ def run_core(sc, topo, nm, keep=False):
                 got=f"{n_alloc}/{exp['claims']} allocated, {n_run} running", rows=rows, notes=notes)
 
 
+def run_taint(sc, topo, nm, keep=False):
+    """Group B device taints. noschedule: taint first, then a tolerating and a non-tolerating claim.
+    noexecute: two running pods, then the taint (non-tolerating pod must be evicted).
+    toleration_seconds: running pod tolerating for N s, then the taint (evicted after ~N s, not before)."""
+    objs = build_core(sc, topo)
+    pre = [o for o in objs if o["metadata"]["labels"].get("lab-stage") == "pre"]
+    main = [o for o in objs if o not in pre]
+    b = sc["id"].lower()
+    p0, p1 = f"p-{b}-0", f"p-{b}-1"
+    phase = lambda ps, n: ps.get(n, {}).get("status", {}).get("phase", "Missing")
+    cleanup_test_objects()
+    kapply(pre)
+    pre_pods = [o["metadata"]["name"] for o in pre if o["kind"] == "Pod"]
+    if pre_pods:
+        wait_pods(lambda ps: all(phase(ps, n) == "Running" for n in pre_pods), 150)
+    else:
+        time.sleep(5)   # let the scheduler's informer see the new DeviceTaintRule before claims arrive
+    t0 = time.time()
+    kapply(main)
+    rows, notes, ok = [], [], True
+    mode = sc["mode"]
+    if mode == "noschedule":
+        wait_pods(lambda ps: all(phase(ps, n) == "Running" or unschedulable(ps.get(n, {})) for n in (p0, p1)), 150)
+        lv = Live(nm)
+        rows.append(f"{p0} (no toleration): {lv.phase(p0)}  {lv.why(p0, 300)}")
+        rows.append(f"{p1} (tolerates NoSchedule): {lv.phase(p1)} on {lv.node(lv.results(f'{b}-1'))}: "
+                    + ", ".join(r["device"] for r in lv.results(f"{b}-1")))
+        if not unschedulable(lv.pods.get(p0, {})) or lv.results(f"{b}-0"):
+            ok = False; notes.append(f"{p0}: must stay unallocated and Unschedulable on a NoSchedule-tainted node")
+        if lv.phase(p1) != "Running":
+            ok = False; notes.append(f"{p1}: tolerating pod should run, phase {lv.phase(p1)}")
+        got = f"untolerated {lv.phase(p0)}, tolerated {lv.phase(p1)}"
+        expected = "untolerated Unschedulable, tolerated Running"
+    elif mode == "noexecute":
+        evicted = wait_pods(lambda ps: gone_or_evicted(ps.get(p0)), 90)
+        t_ev = time.time() - t0
+        time.sleep(5)
+        lv = Live(nm)
+        rows.append(f"{p0} (no toleration): " + (f"evicted after {t_ev:.0f}s" if evicted else f"NOT evicted, {lv.phase(p0)}"))
+        rows.append(f"{p1} (tolerates NoExecute): {lv.phase(p1)}"
+                    + (" (being deleted)" if gone_or_evicted(lv.pods.get(p1)) else ""))
+        if not evicted:
+            ok = False; notes.append(f"{p0}: expected eviction within 90s")
+        if gone_or_evicted(lv.pods.get(p1)) or lv.phase(p1) != "Running":
+            ok = False; notes.append(f"{p1}: tolerating pod should keep running")
+        got = f"untolerated {'evicted' if evicted else 'running'}, tolerated {lv.phase(p1)}"
+        expected = "untolerated evicted, tolerated Running"
+    else:
+        s = sc["seconds"]
+        # The eviction clock starts at the taint's server-side timeAdded, so measure from that, not from our apply.
+        added = kjson("get", "devicetaintrule", f"{b}-rule")["spec"]["taint"].get("timeAdded", "")
+        t_ref = datetime.datetime.fromisoformat(added.replace("Z", "+00:00")).timestamp() if added else t0
+        time.sleep(max(0, t_ref + s / 2 - time.time()))
+        early = Live(nm)
+        alive_mid = early.phase(p0) == "Running" and not gone_or_evicted(early.pods.get(p0))
+        evicted = wait_pods(lambda ps: gone_or_evicted(ps.get(p0)), s + 60)
+        t_ev, t_cli = time.time() - t_ref, time.time() - t0
+        rows.append(f"taint timeAdded={added or '?'} (client sent it {t_ref - t0:+.2f}s from its own clock start)")
+        rows.append(f"{p0} (tolerates NoExecute for {s}s): at {s / 2:.0f}s {'Running' if alive_mid else 'GONE'}; "
+                    + (f"evicted {t_ev:.1f}s after timeAdded ({t_cli:.1f}s on client clock; 2s poll)"
+                       if evicted else f"not evicted within {s + 60}s"))
+        if not alive_mid:
+            ok = False; notes.append(f"{p0}: evicted before tolerationSeconds={s} elapsed")
+        if not evicted or not (s <= t_ev <= s + 45):
+            ok = False; notes.append(f"{p0}: eviction {t_ev:.1f}s after timeAdded, expected between {s}s and {s + 45}s")
+        got = f"alive at {s / 2:.0f}s: {alive_mid}, evicted {t_ev:.1f}s after taint" if evicted else "not evicted"
+        expected = f"alive at {s / 2:.0f}s, evicted >= {s}s after taint"
+    if not keep:
+        cleanup_test_objects()
+    return dict(id=sc["id"], title=sc["title"], ok=ok, expected=expected, got=got, rows=rows, notes=notes)
+
+
 def run_scenario(sc, topo, nm, keep=False):
     if sc["kind"] == "fragmentation":
         return run_fragmentation(sc, topo, nm, keep)
+    if sc["kind"] == "taint":
+        return run_taint(sc, topo, nm, keep)
     if sc["kind"] in CORE_KINDS:
         return run_core(sc, topo, nm, keep)
     inv = {v: k for k, v in nm.items()}

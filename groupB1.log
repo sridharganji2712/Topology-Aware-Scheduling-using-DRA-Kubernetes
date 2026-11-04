@@ -1,0 +1,39 @@
+[PASS] B1a  firstAvailable fallback: [H100, any GPU] -> 2nd choice
+        expected 1/1 allocated, 1 running | got 1/1 allocated, 1 running
+        p-b1a-0: Running on n3 (claim b1a-0): gpus/any=gpu-0@pci0000:00
+[PASS] B1b  firstAvailable preference: [LATEST-GPU-MODEL, any GPU] -> 1st choice
+        expected 1/1 allocated, 1 running | got 1/1 allocated, 1 running
+        p-b1b-0: Running on n2 (claim b1b-0): gpus/latest=gpu-0@pci0000:00
+[PASS] B1c  firstAvailable + topology: [5 GPUs, else 2 GPUs] + NIC on one root -> 'two'
+        expected 1/1 allocated, 1 running | got 1/1 allocated, 1 running
+        p-b1c-0: Running on n1 (claim b1c-0): gpus/two=gpu-0@pci0000:00, gpus/two=gpu-2@pci0000:00, nic=nic-0@pci0000:00
+[PASS] B2a  admin access: All on n2 while its GPUs are held (labelled namespace)
+        expected 2/2 allocated, 2 running | got 2/2 allocated, 2 running
+        p-b2a-hold: Running on n2 (claim b2a-hold): gpus=gpu-0@pci0000:00, gpus=gpu-1@pci0000:00, gpus=gpu-2@pci0000:00, gpus=gpu-3@pci0000:00
+        p-b2a-0: Running on n2 (claim b2a-0): gpus=gpu-0@pci0000:00, gpus=gpu-1@pci0000:00, gpus=gpu-2@pci0000:00, gpus=gpu-3@pci0000:00
+[PASS] B2b  admin access in an unlabelled namespace: API must reject
+        expected API rejects (message has 'admin-access') | got rejected
+        API: The ResourceClaim "b2b-0" is invalid: spec.devices.requests[0].adminAccess: Forbidden: admin access to devices requires the `resource.kubernetes.io/admin-access: true` label on the containing namespace
+[PASS] B3a  DeviceTaintRule NoSchedule on n2: tolerating claim runs, other Unschedulable
+        expected untolerated Unschedulable, tolerated Running | got untolerated Pending, tolerated Running
+        p-b3a-0 (no toleration): Pending  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for scheduling.
+        p-b3a-1 (tolerates NoSchedule): Running on n2: gpu-0
+[PASS] B3b  DeviceTaintRule NoExecute on n2: running pod without toleration evicted
+        expected untolerated evicted, tolerated Running | got untolerated evicted, tolerated Running
+        p-b3b-0 (no toleration): evicted after 1s
+        p-b3b-1 (tolerates NoExecute): Running
+[FAIL] B3c  NoExecute with tolerationSeconds 20: evicted after ~20s, not before
+        expected alive at 10s, evicted after >= 20s | got alive at 10s: True, evicted at 20s
+        p-b3c-0 (tolerates NoExecute for 20s): at 10s Running; evicted after 20s
+        * p-b3c-0: eviction at 20s, expected between 20s and 65s
+[PASS] B8a  NIC bandwidth: 10G/5G + 5G/5G share n2's one NIC
+        expected 2/2 allocated, 2 running | got 2/2 allocated, 2 running
+        p-b8a-0: Running on n2 (claim b8a-0): nic=nic-0@pci0000:00
+        p-b8a-1: Running on n2 (claim b8a-1): nic=nic-0@pci0000:00
+[PASS] B8b  NIC bandwidth: 2 x 60G ingress on a 100G NIC -> 1 Pending
+        expected 1/2 allocated, 1 running | got 1/2 allocated, 1 running
+        p-b8b-0: Running on n2 (claim b8b-0): nic=nic-0@pci0000:00
+        p-b8b-1: Pending  claim b8b-1 not allocated  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nod
+
+9/10 scenarios passed
+saved results/results-20261104-053331.md and .json
