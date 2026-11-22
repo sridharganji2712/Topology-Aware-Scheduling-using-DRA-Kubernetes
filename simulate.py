@@ -195,6 +195,7 @@ def enrich(tasks, seed, inv0, perf, sigma=0.0, bias=1.0, c_scale=1.0):
     so workload() draws are unchanged and every arm sees the same estimation noise for a seed.
     est = base * lognormal(0, sigma) * bias (sigma = 0 and bias = 1 give est == base exactly)."""
     rng = random.Random(f"est-{seed}")
+    urng = random.Random(f"skirental-u-{seed}")       # FU6: per-job u for F_r, its own stream (est draws unchanged)
     out = []
     for t in tasks:
         j = dict(t)
@@ -205,6 +206,7 @@ def enrich(tasks, seed, inv0, perf, sigma=0.0, bias=1.0, c_scale=1.0):
         j["tiers"] = make_tiers(t["gpus"], t["needs_nic"], t["locality"], inv0)
         j["arrived"] = t["arrive"]
         j["q_ref"] = ref_quality(j, inv0)
+        j["u"] = urng.random()
         out.append(j)
     return out
 
@@ -515,7 +517,8 @@ ARMS_E1 = [ARM_A, ("B(5)", "delay", {"delay": 5}), ("B(10)", "delay", {"delay": 
            ("C(0.005)", "expected_wait", {"alpha": 0.005}), ("C(0.01)", "expected_wait", {"alpha": 0.01}),
            ("C(0.02)", "expected_wait", {"alpha": 0.02}), ("D", "completion", {}), ("F", "skirental", {})]
 ARM_DQ = ("D+", "completion_q", {})                  # FU5
-NEW_ARMS = [ARM_DQ]
+ARM_FR = ("F_r", "skirental_rand", {})               # FU6
+NEW_ARMS = [ARM_DQ, ARM_FR]
 ARMS_E1 = ARMS_E1 + NEW_ARMS
 
 

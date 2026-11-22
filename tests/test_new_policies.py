@@ -52,6 +52,60 @@ def test_dq_decision_uses_the_queue():
     assert POLICIES["completion_q"].decide(j, 0.0, inv, running, Cfg(), long_ahead) == Place(1)
 
 
+# ------------------------------------------------------------------ FU6: F_r
+def test_fr_threshold_in_range():
+    import random
+    from strictness.skirental_rand import rand_threshold
+    rng = random.Random(7)
+    for b in (0.5, 30.0, 123.4):
+        for _ in range(10000):
+            x = rand_threshold(b, rng.random())
+            assert 0.0 <= x <= b
+    assert rand_threshold(30.0, 0.0) == 0.0 and rand_threshold(30.0, 1.0) == pytest.approx(30.0)
+
+
+def test_fr_mean_threshold_is_b_over_e_minus_1():
+    import math
+    import random
+    from strictness.skirental_rand import rand_threshold
+    rng = random.Random(20261122)
+    n = 100_000
+    mean = sum(rand_threshold(1.0, rng.random()) for _ in range(n)) / n
+    assert abs(mean - 1 / (math.e - 1)) <= 0.005, mean
+
+
+def test_fr_b_zero_falls_back_immediately():
+    inv, g = inv_x(used=("gpu-2", "gpu-3"))
+    running = [(10.0, Placement("x", [g["gpu-2"]], None))]
+    for u in (0.0, 0.3, 0.99):
+        assert POLICIES["skirental_rand"].decide(job(est=0.0, u=u), 0.0, inv, running, Cfg()) == Place(1)
+
+
+def test_fr_waits_until_its_random_threshold():
+    import math
+    inv, g = inv_x(used=("gpu-2", "gpu-3"))
+    running = [(100.0, Placement("x", [g["gpu-2"]], None))]
+    x = 30.0 * math.log(1 + (math.e - 1) * 0.5)          # B = 50 * (1.6 - 1.0) = 30, u = 0.5 -> x ~ 18.6
+    d = POLICIES["skirental_rand"].decide(job(u=0.5), 0.0, inv, running, Cfg())
+    assert isinstance(d, Wait) and d.until == pytest.approx(x)
+    assert POLICIES["skirental_rand"].decide(job(u=0.5), x + 1e-6, inv, running, Cfg()) == Place(1)
+
+
+def test_fr_u_is_seeded_per_job():
+    import random
+    inv0 = simulate._inv0()
+    a = simulate.enrich(simulate.workload(30, 4.0, random.Random(5), inv0), 5, inv0, True)
+    b = simulate.enrich(simulate.workload(30, 4.0, random.Random(5), inv0), 5, inv0, True, sigma=1.0, bias=2.0)
+    assert [j["u"] for j in a] == [j["u"] for j in b] and len({j["u"] for j in a}) == len(a)
+
+
+def test_fr_runs_in_the_simulator_and_respects_guards():
+    for s in range(3):
+        r = simulate.run_one(dict(policy="skirental_rand", cfg={"wmax": 60.0}, inter=4.0, perf=True, sigma=0.0,
+                                  bias=1.0, c_scale=1.0, seed=s, tasks=40))
+        assert r["required_fallbacks"] == 0 and r["strict_violated"] == 0 and r["max_vol_wait"] <= 60.0 + 1e-6
+
+
 def test_dq_runs_in_the_simulator_and_respects_guards():
     for s in range(3):
         r = simulate.run_one(dict(policy="completion_q", cfg={"wmax": 60.0}, inter=4.0, perf=True, sigma=0.0, bias=1.0,
