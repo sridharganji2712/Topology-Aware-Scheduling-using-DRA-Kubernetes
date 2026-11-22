@@ -385,11 +385,58 @@ def s_paired(arm_runs, base_runs):
     return out
 
 
-def s_paired_table(rows, base):
+def s_paired_table(rows, base, holm=None):
+    """* = uncorrected 95% CI excludes 0; † = significant after Holm-Bonferroni within the family (HOLM_METRICS only)."""
+    holm = holm or {}
     head = f"| arm (vs {base}) | " + " | ".join(lbl for _, lbl in S_PAIRED) + " |\n|---|" + "---|" * len(S_PAIRED) + "\n"
     return head + "".join("| " + arm + " | " + " | ".join(
-        f"{p[k][0]:+.2f} ± {p[k][1]:.2f}" + (" *" if abs(p[k][0]) > p[k][1] else "") for k, _ in S_PAIRED) + " |\n"
+        f"{p[k][0]:+.2f} ± {p[k][1]:.2f}" + (" *" if abs(p[k][0]) > p[k][1] else "")
+        + (" †" if holm.get(arm, {}).get(k) else "") for k, _ in S_PAIRED) + " |\n"
         for arm, p in rows)
+
+
+# FU3: multiple-comparison correction. p from the same normal approximation as the CIs; Holm-Bonferroni at 0.05 within
+# a family = all arm-vs-A comparisons of ONE metric in ONE table (one experiment x load x setting row; for the
+# subgroup tables also one subgroup column).
+HOLM_ALPHA = 0.05
+HOLM_METRICS = ("mean_jct", "tier1_pct")
+
+
+def p_value(diffs):
+    """Two-sided p of the paired mean difference: z = mean / (sd / sqrt(n)), p = 2 (1 - Phi(|z|))."""
+    n = len(diffs)
+    if n < 2:
+        return 1.0
+    m, sd = statistics.mean(diffs), statistics.stdev(diffs)
+    if sd == 0:
+        return 1.0 if m == 0 else 0.0
+    return math.erfc(abs(m / (sd / math.sqrt(n))) / math.sqrt(2))
+
+
+def holm(pvals, alpha=HOLM_ALPHA):
+    """Holm-Bonferroni step-down: {key: p} -> {key: significant?}."""
+    out = {k: False for k in pvals}
+    items = sorted(pvals.items(), key=lambda kv: kv[1])
+    for i, (k, p) in enumerate(items):
+        if p <= alpha / (len(items) - i):
+            out[k] = True
+        else:
+            break
+    return out
+
+
+def s_pvalues(arm_runs, base_runs):
+    return {k: p_value([a[k] - b[k] for a, b in zip(arm_runs, base_runs)]) for k, _ in S_PAIRED}
+
+
+def holm_family(pv, metrics=HOLM_METRICS):
+    """pv: {arm: {metric: p}} for one table -> {arm: {metric: holm significant}} (one family per metric)."""
+    out = {arm: {} for arm in pv}
+    for k in metrics:
+        sig = holm({arm: pv[arm][k] for arm in pv})
+        for arm, s in sig.items():
+            out[arm][k] = s
+    return out
 
 
 def sub_paired(arm_runs, base_runs, g, m):
@@ -419,22 +466,27 @@ def sub_tables(runs, arm_names, base, title):
         rows.append(f"| {arm} | " + " | ".join(f"{agg[g][m]:.{3 if m == 'slowdown' else 1}f}" for g in groups
                                                 for m, _ in SUB_METRICS) + " |\n")
     md.append("\nAbsolute means:\n\n" + head + "".join(rows))
+    js["p_vs_A"], js["holm_vs_A"] = {}, {}
+    others = [arm for arm in arm_names if arm != base]
     for m, lbl in SUB_METRICS:
-        js["paired_vs_A"][m] = {}
-        lines = []
-        for arm in arm_names:
-            if arm == base:
-                continue
-            cells = {}
+        js["paired_vs_A"][m], js["p_vs_A"][m] = {}, {}
+        cells = {arm: {} for arm in others}
+        for arm in others:
+            js["p_vs_A"][m][arm] = {}
             for g in groups:
-                mean, half, _ = sub_paired(runs[arm], runs[base], g, m)
-                cells[g] = (mean, half)
-            js["paired_vs_A"][m][arm] = cells
-            lines.append(f"| {arm} | " + " | ".join(
-                f"{cells[g][0]:+.2f} ± {cells[g][1]:.2f}" + (" *" if abs(cells[g][0]) > cells[g][1] else "")
-                for g in groups) + " |\n")
-        md.append(f"\nPaired Δ {lbl} vs {base} per subgroup (mean ± 95% CI; * = CI excludes 0):\n\n"
-                  f"| arm vs {base} | " + " | ".join(groups) + " |\n|---|" + "---|" * len(groups) + "\n" + "".join(lines))
+                mean, half, d = sub_paired(runs[arm], runs[base], g, m)
+                cells[arm][g] = (mean, half)
+                js["p_vs_A"][m][arm][g] = p_value(d)
+            js["paired_vs_A"][m][arm] = cells[arm]
+        # one Holm family per (metric, subgroup column)
+        sig = {g: holm({arm: js["p_vs_A"][m][arm][g] for arm in others}) for g in groups}
+        js["holm_vs_A"][m] = {arm: {g: sig[g][arm] for g in groups} for arm in others}
+        lines = [f"| {arm} | " + " | ".join(
+            f"{cells[arm][g][0]:+.2f} ± {cells[arm][g][1]:.2f}" + (" *" if abs(cells[arm][g][0]) > cells[arm][g][1] else "")
+            + (" †" if sig[g][arm] else "") for g in groups) + " |\n" for arm in others]
+        md.append(f"\nPaired Δ {lbl} vs {base} per subgroup (mean ± 95% CI; * = CI excludes 0; † = Holm-significant "
+                  f"within the column):\n\n| arm vs {base} | " + " | ".join(groups) + " |\n|---|" + "---|" * len(groups)
+                  + "\n" + "".join(lines))
     return "".join(md), js
 
 
@@ -481,10 +533,13 @@ def compare(arms, a, setting, label="", subgroups=False):
         rows = [(name, s_aggregate(runs[name])) for name, _, _ in arms]
         base = arms[0][0]
         prow = [(name, s_paired(runs[name], runs[base])) for name, _, _ in arms[1:]]
+        pv = {name: s_pvalues(runs[name], runs[base]) for name, _, _ in arms[1:]}
+        hm = holm_family(pv)
         md.append(f"\n#### {label}load {load} (mean inter-arrival {inter})\n\n" + s_table(rows)
-                  + f"\nPaired difference vs {base} (same seeds), mean ± 95% CI; * = CI excludes 0:\n\n"
-                  + s_paired_table(prow, base))
-        js[load] = {"agg": dict(rows), "paired_vs_A": dict(prow), "runs": runs}
+                  + f"\nPaired difference vs {base} (same seeds), mean ± 95% CI; * = CI excludes 0 (uncorrected); "
+                    f"† = significant after Holm-Bonferroni (α = {HOLM_ALPHA}) within this table, for Δ mean JCT and "
+                    f"Δ tier-1 %:\n\n" + s_paired_table(prow, base, hm))
+        js[load] = {"agg": dict(rows), "paired_vs_A": dict(prow), "p_vs_A": pv, "holm_vs_A": hm, "runs": runs}
         if subgroups:
             m, sj = sub_tables(runs, [n for n, _, _ in arms], base, f"{label}load {load}")
             md.append(m)
