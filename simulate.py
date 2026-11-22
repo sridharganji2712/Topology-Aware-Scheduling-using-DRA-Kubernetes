@@ -34,7 +34,7 @@ import statistics
 import topo
 from scoring import SCORERS, frag_aware
 from scoring.inventory import PERF_MODEL_COST, Inventory, candidates, capacity, cost_overrides, quality
-from strictness import POLICIES, Cfg, Place, factor
+from strictness import POLICIES, Cfg, Place, estimate, factor
 from strictness.common import EPS, best, feasible_tiers, job_class, make_tiers, ref_quality, C_BY_CLASS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -201,7 +201,7 @@ def enrich(tasks, seed, inv0, perf, sigma=0.0, bias=1.0, c_scale=1.0):
         j["cls"] = job_class(t["gpus"], t["needs_nic"])
         j["base"] = t["dur"]
         j["c"] = min(1.0, C_BY_CLASS[j["cls"]] * c_scale) if perf else 0.0
-        j["est"] = j["base"] * rng.lognormvariate(0.0, sigma) * bias
+        j["est"] = estimate.noisy(j["base"], rng, sigma, bias)
         j["tiers"] = make_tiers(t["gpus"], t["needs_nic"], t["locality"], inv0)
         j["arrived"] = t["arrive"]
         j["q_ref"] = ref_quality(j, inv0)
@@ -210,9 +210,9 @@ def enrich(tasks, seed, inv0, perf, sigma=0.0, bias=1.0, c_scale=1.0):
 
 
 def remaining_estimate(est, elapsed):
-    """A running job's remaining time from its estimate; once past the estimate, assume it runs as long again
-    (heavy-tail rule, plan §2.3)."""
-    return est - elapsed if elapsed < est else elapsed
+    """A running job's remaining time from its estimate (no progress reports in the simulator); once past the
+    estimate, assume it runs as long again (heavy-tail rule, strictness/estimate.py)."""
+    return estimate.remaining(est, elapsed)[0]
 
 
 def run_policy(decide, tasks, inv0, seed, cfg):
