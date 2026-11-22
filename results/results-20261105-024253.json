@@ -1,0 +1,48 @@
+[
+  {
+    "id": "SC1",
+    "title": "scorer demo, DEFAULT DRA: where does job1 land, and can the strict probe still run? (info)",
+    "ok": true,
+    "expected": "job1 Running",
+    "got": "job1 on n1; probe Pending",
+    "rows": [
+      "hold: Running on n2: gpus=gpu-0@pci0000:00",
+      "job1 claim alternatives: ['root', 'node']",
+      "job1: Running on n1: gpus/root=gpu-0@pci0000:00, gpus/root=gpu-2@pci0000:00, nic=nic-0@pci0000:00",
+      "probe (strict 4 GPU + NIC): Pending  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for "
+    ],
+    "notes": [
+      "INFO default DRA put job1 on n1; probe Pending"
+    ]
+  },
+  {
+    "id": "SC2",
+    "title": "scorer demo, FRAG_AWARE pinned: job1 on n2 keeps n1 :00 intact -> probe runs",
+    "ok": true,
+    "expected": "job1 = pinned pick on n2; probe Running",
+    "got": "job1 on n2; probe Running",
+    "rows": [
+      "hold: Running on n2: gpus=gpu-0@pci0000:00",
+      "job1 claim alternatives: ['pick1', 'pick2', 'pick3', 'root', 'node']; scorer top pick: n2: gpu-1@pci0000:00, gpu-2@pci0000:00 + nic-0@pci0000:00",
+      "job1: Running on n2: gpus/pick1=gpu-1@pci0000:00, gpus/pick1=gpu-2@pci0000:00, nic=nic-0@pci0000:00",
+      "probe (strict 4 GPU + NIC): Running on n1: gpus=gpu-0@pci0000:00, gpus=gpu-2@pci0000:00, gpus=gpu-4@pci0000:00, gpus=gpu-6@pci0000:00, nic=nic-0@pci0000:00",
+      "pinned pick honoured by the stock scheduler: YES"
+    ],
+    "notes": []
+  },
+  {
+    "id": "SC3",
+    "title": "scorer demo, TOPOLOGY_FIRST pinned: job1 breaks n1 :00 -> probe Pending",
+    "ok": true,
+    "expected": "job1 = pinned pick on n1; probe Pending",
+    "got": "job1 on n1; probe Pending",
+    "rows": [
+      "hold: Running on n2: gpus=gpu-0@pci0000:00",
+      "job1 claim alternatives: ['pick1', 'pick2', 'pick3', 'root', 'node']; scorer top pick: n1: gpu-0@pci0000:00, gpu-2@pci0000:00 + nic-0@pci0000:00",
+      "job1: Running on n1: gpus/pick1=gpu-0@pci0000:00, gpus/pick1=gpu-2@pci0000:00, nic=nic-0@pci0000:00",
+      "probe (strict 4 GPU + NIC): Pending  0/6 nodes are available: 1 node(s) had untolerated taint(s), 5 cannot allocate all claims. preemption: 0/6 nodes are available: 6 Preemption is not helpful for ",
+      "pinned pick honoured by the stock scheduler: YES"
+    ],
+    "notes": []
+  }
+]
