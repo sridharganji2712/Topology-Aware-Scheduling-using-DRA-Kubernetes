@@ -23,7 +23,7 @@
 - **High load:** policy **D** (expected completion time) lowers mean JCT by **3.15 ± 1.66** (−2.9%, significant). It stays significant in 8 of 9 noise settings.
 - **Medium load:** no policy changes mean JCT significantly.
 - **F (ski-rental):** the main proposed policy is **not** significantly better than A at the default communication fractions. Its gain becomes significant only when communication matters more (c × 1.5: −5.30 ± 2.60 at high load) or in some noisy settings.
-- **Tier 1:** every wait-aware policy places significantly more jobs on tier 1 (+9 to +25 points) without a significant JCT cost, except C(0.005) and B(20) at medium load, which wait significantly longer.
+- **Tier 1:** every wait-aware policy places significantly more jobs on tier 1 (+3 to +25 points) without a significant JCT cost, except C(0.005) and B(20) at medium load, which wait significantly longer.
 
 ---
 
@@ -312,11 +312,13 @@ A and B(10) do not use runtime estimates, so their values are the same in every 
 |---|---|---|
 | **H2:** a feasibility check gives specific reasons where the scheduler does not | **Supported** | 15/15 Pending claims explained with node, request, stage and numbers (scheduler specific in 1/15). Positive control 63/63, negative 15/15. All 12 plan golden cases match (5 with a per-node refinement, deviation 5) |
 | **H4:** a wait-aware policy (F or D) lowers mean JCT vs immediate fallback (A) for communication-heavy jobs | **Partly supported** | **D:** −3.15 ± 1.66 at high load (significant; 8/9 noise settings significant), n.s. at medium. **F:** n.s. at default c in both loads; significant at high load when c × 1.5 (−5.30 ± 2.60) and in 3/9 noise settings. With c × 1.5 every wait-aware policy is significantly better at high load. All wait-aware policies raise tier-1 placement by 3–25 points |
-| **H4b:** F stays robust when runtime estimates are noisy | **Supported in the weak sense** | F's Δ mean JCT stays within −2.61 … +1.73 for every σ ∈ {0, 0.5, 1} × bias ∈ {1, 2, 5}. One setting is significantly worse (medium, σ 0.5, bias 5). F never needs the other jobs' estimates; D, which does, shifts towards falling back under overestimates |
+| **H4b:** F stays robust when runtime estimates are noisy | **Supported in the weak sense** | F's Δ mean JCT stays within −2.61 … +1.73 for every σ ∈ {0, 0.5, 1} × bias ∈ {1, 2, 5}. Two settings are significantly worse: E2 medium σ 0.5 bias 5 (+1.73 ± 1.70) and E3 medium c × 0.5 (+1.67 ± 1.29). F never needs the other jobs' estimates; D, which does, shifts towards falling back under overestimates |
 
 **What this means for the thesis:**
 - The benefit of waiting for a better tier depends on how much communication dominates the runtime (c). D gains at high load because it knows the other jobs' estimates.
-- **F is the deployable choice** (own estimate only, few wake-ups, never a large loss), but in this lab's workload it does not significantly beat immediate fallback unless c is high.
+- **D is the headline policy.** A live controller knows the running pods' start times and runtime annotations, so D's information is available in practice, and its timer wake-ups are cheap re-scorings. D's strongest property is the contrast with C: at c = 0, D is exactly neutral while C is significantly worse, and at high load D gains as much as the best C.
+- **F is the low-information variant:** only the job's own estimate, with a worst-case bound. In this lab's workload it does not significantly beat immediate fallback unless c is high.
+- Every JCT claim above depends on the assumed communication fractions c and the cost table.
 - A **measured** c and cost table (real GPUs) decide which side of that line a real workload falls on.
 
 ---
