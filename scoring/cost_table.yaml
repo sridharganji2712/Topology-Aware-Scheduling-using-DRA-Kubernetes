@@ -9,3 +9,11 @@ gpu_gpu:
 gpu_nic:
   same_root: 25
   cross_root: 10
+# Overrides used ONLY by simulate.py --perf-model on (strictness experiments); the values above stay the default, so
+# every earlier result is unchanged. GPU-NIC across PCIe roots = 0.65 x same root: Red Hat Developer (2026-10-28),
+# "How DRA can improve performance of distributed LLM inference workloads with RDMA and SR-IOV": aligned
+# 194.6 Gbit/s vs same-NUMA different-root 127.1 Gbit/s (A100 + ConnectX-6), 127.1 / 194.6 = 0.65.
+# GPU-GPU values are not changed and remain illustrative.
+perf_model:
+  gpu_nic:
+    cross_root: 16.25

@@ -6,6 +6,7 @@ Scorers only RANK the candidate placements; feasibility is decided here, the sam
   - locality "preferred": any free GPUs on one node (a claim's devices always share a node)
 NICs are shareable (100G each, many claims) in this lab, so they are not consumed; only GPUs are.
 """
+import contextlib
 import itertools
 import os
 
@@ -13,6 +14,21 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COST = yaml.safe_load(open(os.path.join(HERE, "cost_table.yaml")))
+PERF_MODEL_COST = COST.pop("perf_model", {})     # overrides for simulate.py --perf-model on (see cost_table.yaml)
+
+
+@contextlib.contextmanager
+def cost_overrides(over):
+    """Temporarily update COST (e.g. with PERF_MODEL_COST); restores the original values afterwards."""
+    saved = {k: dict(COST[k]) for k in over}
+    for k, v in over.items():
+        COST[k].update(v)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            COST[k].clear()
+            COST[k].update(v)
 # Job shapes we want the cluster to stay able to host: k GPUs on one root (2, 4) or k on one node (8), with weights.
 FRAG_SHAPES = {("root", 2): 1, ("root", 4): 2, ("node", 8): 4}
 
