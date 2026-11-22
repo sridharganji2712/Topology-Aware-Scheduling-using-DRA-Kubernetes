@@ -302,7 +302,30 @@ def run_policy(decide, tasks, inv0, seed, cfg):
         "max_vol_wait": max((v[0] for v in vol.values()), default=0.0),
         "wmax": cfg.wmax,
         "makespan": end,
+        "sub": subgroup_stats(placed, len(tasks)),
     }
+
+
+# FU2: subgroups are defined from the JOB (its ladder and class), never from what happened to it, so they are the
+# same jobs in every arm of a seed and per-seed pairing stays valid.
+SUBGROUPS = {
+    "two_tier": lambda t: len(t["tiers"]) == 2,
+    "two_tier.training": lambda t: len(t["tiers"]) == 2 and t["cls"] == "training",
+    "two_tier.io_heavy": lambda t: len(t["tiers"]) == 2 and t["cls"] == "io_heavy",
+    "one_tier": lambda t: len(t["tiers"]) != 2,
+}
+SUB_METRICS = [("jct", "JCT"), ("slowdown", "slowdown"), ("wait", "wait")]
+
+
+def subgroup_stats(placed, n_tasks):
+    out = {}
+    for g, member in SUBGROUPS.items():
+        rs = [r for r in placed if member(r["t"])]
+        out[g] = {"n": len(rs), "share": 100 * len(rs) / n_tasks,
+                  "jct": statistics.mean(r["wait"] + r["actual"] for r in rs) if rs else None,
+                  "slowdown": statistics.mean((r["wait"] + r["actual"]) / r["t"]["base"] for r in rs) if rs else None,
+                  "wait": statistics.mean(r["wait"] for r in rs) if rs else None}
+    return out
 
 
 _INV0 = None
@@ -369,15 +392,81 @@ def s_paired_table(rows, base):
         for arm, p in rows)
 
 
+def sub_paired(arm_runs, base_runs, g, m):
+    """Per seed: subgroup mean in the arm minus subgroup mean in A (seeds where the subgroup is empty are skipped;
+    the subgroup is the same set of jobs in both arms). -> (mean, 95% CI half-width, per-seed diffs)."""
+    d = [a["sub"][g][m] - b["sub"][g][m] for a, b in zip(arm_runs, base_runs) if b["sub"][g]["n"]]
+    if not d:
+        return 0.0, 0.0, d
+    half = 1.96 * statistics.stdev(d) / len(d) ** 0.5 if len(d) > 1 else 0.0
+    return statistics.mean(d), half, d
+
+
+def sub_tables(runs, arm_names, base, title):
+    """FU2 subgroup tables (post-hoc secondary analysis) for one load/setting. -> (markdown, json)."""
+    groups = list(SUBGROUPS)
+    shares = {g: statistics.mean(r["sub"][g]["share"] for r in runs[base]) for g in groups}
+    js = {"shares": shares, "agg": {}, "paired_vs_A": {}}
+    md = [f"\n##### Subgroups (post-hoc secondary analysis): {title}\n\n| subgroup | share of all jobs % (mean over seeds) |\n"
+          "|---|---|\n" + "".join(f"| {g} | {shares[g]:.1f} |\n" for g in groups)]
+    head = "| arm | " + " | ".join(f"{g} {lbl}" for g in groups for _, lbl in SUB_METRICS) + " |\n|---|" \
+        + "---|" * (len(groups) * len(SUB_METRICS)) + "\n"
+    rows = []
+    for arm in arm_names:
+        agg = {g: {m: statistics.mean(r["sub"][g][m] for r in runs[arm] if r["sub"][g]["n"]) for m, _ in SUB_METRICS}
+               for g in groups}
+        js["agg"][arm] = agg
+        rows.append(f"| {arm} | " + " | ".join(f"{agg[g][m]:.{3 if m == 'slowdown' else 1}f}" for g in groups
+                                                for m, _ in SUB_METRICS) + " |\n")
+    md.append("\nAbsolute means:\n\n" + head + "".join(rows))
+    for m, lbl in SUB_METRICS:
+        js["paired_vs_A"][m] = {}
+        lines = []
+        for arm in arm_names:
+            if arm == base:
+                continue
+            cells = {}
+            for g in groups:
+                mean, half, _ = sub_paired(runs[arm], runs[base], g, m)
+                cells[g] = (mean, half)
+            js["paired_vs_A"][m][arm] = cells
+            lines.append(f"| {arm} | " + " | ".join(
+                f"{cells[g][0]:+.2f} ± {cells[g][1]:.2f}" + (" *" if abs(cells[g][0]) > cells[g][1] else "")
+                for g in groups) + " |\n")
+        md.append(f"\nPaired Δ {lbl} vs {base} per subgroup (mean ± 95% CI; * = CI excludes 0):\n\n"
+                  f"| arm vs {base} | " + " | ".join(groups) + " |\n|---|" + "---|" * len(groups) + "\n" + "".join(lines))
+    return "".join(md), js
+
+
+def subgroup_sanity(runs, base, label):
+    """FU2 checks: shares add up; the all-job Δ equals the share-weighted subgroup Δs, per seed."""
+    out = []
+    ok_share = all(abs(r["sub"]["two_tier"]["share"] + r["sub"]["one_tier"]["share"] - 100) < 1e-9 and
+                   abs(r["sub"]["two_tier.training"]["share"] + r["sub"]["two_tier.io_heavy"]["share"]
+                       - r["sub"]["two_tier"]["share"]) < 1e-9 for rs in runs.values() for r in rs)
+    out.append((f"{label}: subgroup shares add up to 100% (two_tier + one_tier; training + io_heavy = two_tier)",
+                ok_share, ""))
+    worst = 0.0
+    for arm, rs in runs.items():
+        for a, b in zip(rs, runs[base]):
+            d_all = a["mean_jct"] - b["mean_jct"]
+            comb = sum(b["sub"][g]["share"] / 100 * (a["sub"][g]["jct"] - b["sub"][g]["jct"])
+                       for g in ("two_tier", "one_tier") if b["sub"][g]["n"])
+            worst = max(worst, abs(d_all - comb))
+    out.append((f"{label}: all-job Δ JCT = share-weighted subgroup Δ JCT, per seed", worst < 1e-9,
+                f"max |difference| {worst:.2e}"))
+    return out
+
+
 ARM_A = ("A", "immediate", {})
 ARMS_E1 = [ARM_A, ("B(5)", "delay", {"delay": 5}), ("B(10)", "delay", {"delay": 10}), ("B(20)", "delay", {"delay": 20}),
            ("C(0.005)", "expected_wait", {"alpha": 0.005}), ("C(0.01)", "expected_wait", {"alpha": 0.01}),
            ("C(0.02)", "expected_wait", {"alpha": 0.02}), ("D", "completion", {}), ("F", "skirental", {})]
 
 
-def compare(arms, a, setting, label=""):
+def compare(arms, a, setting, label="", subgroups=False):
     """Run arms (label, policy, cfg) for both loads under one setting; paired vs the first arm (A).
-    -> (markdown, json dict). setting: perf, sigma, bias, c_scale, cfg overrides."""
+    subgroups=True adds the FU2 subgroup tables. -> (markdown, json dict). setting: perf, sigma, bias, c_scale, cfg."""
     md, js = [], {}
     for load, inter in LOADS.items():
         specs, keys = [], []
@@ -396,6 +485,10 @@ def compare(arms, a, setting, label=""):
                   + f"\nPaired difference vs {base} (same seeds), mean ± 95% CI; * = CI excludes 0:\n\n"
                   + s_paired_table(prow, base))
         js[load] = {"agg": dict(rows), "paired_vs_A": dict(prow), "runs": runs}
+        if subgroups:
+            m, sj = sub_tables(runs, [n for n, _, _ in arms], base, f"{label}load {load}")
+            md.append(m)
+            js[load]["subgroups"] = sj
         print(f"  {label}load {load}: " + ", ".join(f"{n} JCT {agg['mean_jct'][0]:.1f}" for n, agg in rows), flush=True)
     return "".join(md), js
 
@@ -407,7 +500,7 @@ def setting(a, **kw):
 
 
 def experiment_e1(a):
-    md, js = compare(ARMS_E1, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=1.0))
+    md, js = compare(ARMS_E1, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=1.0), subgroups=True)
     return "\n## E1: all policies (perf model on, σ = 0, bias = 1)\n" + md, js
 
 
@@ -427,7 +520,8 @@ def experiment_e3(a):
             ("D", "completion", {}), ("F", "skirental", {})]
     md, js = ["\n## E3: sensitivity to the communication fraction c (all c scaled; σ = 0)\n"], {}
     for scale in (0.0, 0.5, 1.0, 1.5):
-        m, j = compare(arms, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=scale), f"c × {scale}, ")
+        m, j = compare(arms, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=scale), f"c × {scale}, ",
+                       subgroups=True)
         md.append(m)
         js[f"c_scale={scale}"] = j
     return "".join(md), js
@@ -521,6 +615,20 @@ def sanity(results):
                 m, h = blk[load]["paired_vs_A"][arm]["mean_jct"]
                 out.append((f"c = 0 ({load}): {arm} behaves like A (Δ mean JCT CI includes 0)", abs(m) <= h + 1e-9,
                             f"Δ {m:+.3f} ± {h:.3f}"))
+                runs = blk[load]["runs"]
+                worst = max(abs(d) for g in SUBGROUPS for m_, _ in SUB_METRICS
+                            for d in sub_paired(runs[arm], runs["A"], g, m_)[2])
+                out.append((f"FU2 c = 0 ({load}): {arm} Δ is exactly 0 in every subgroup (JCT, slowdown, wait)",
+                            worst == 0.0, f"max |Δ| {worst:.2e}"))
+    # FU2: shares and the per-seed decomposition, on every table that has subgroups
+    for ex, js in results.items():
+        if ex not in ("E1", "E3"):
+            continue
+        blocks = {"": js} if ex == "E1" else js
+        for key, blk in blocks.items():
+            for load, d in blk.items():
+                if "subgroups" in d:
+                    out += subgroup_sanity(d["runs"], "A", f"FU2 {ex} {key} {load}".replace("  ", " "))
     if "E5" in results:
         out.append(("E5 legacy report identical", results["E5"]["legacy_identical"], ""))
         out.append(("E5 new engine == legacy per seed", not results["E5"]["engine_mismatches"],
