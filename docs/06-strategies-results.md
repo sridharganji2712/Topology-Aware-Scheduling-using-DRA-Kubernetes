@@ -1,5 +1,7 @@
 # Strategies and pipeline: implementation and results
 
+> **Corrected verdicts (Holm-corrected, subgroup analysis, new arms D+ and F_r) are in [08-followups-results.md](08-followups-results.md).**
+
 *Topology-aware DRA scheduling lab (CS754 Major Project). Builds on `docs/04-handover.md`. Branch `strategies`, 2026-11-22.*
 
 ---

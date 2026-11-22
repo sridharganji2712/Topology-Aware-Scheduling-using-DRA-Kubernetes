@@ -690,11 +690,41 @@ def sanity(results):
             for load, d in blk.items():
                 if "subgroups" in d:
                     out += subgroup_sanity(d["runs"], "A", f"FU2 {ex} {key} {load}".replace("  ", " "))
+    out += rule4_check(results)
     if "E5" in results:
         out.append(("E5 legacy report identical", results["E5"]["legacy_identical"], ""))
         out.append(("E5 new engine == legacy per seed", not results["E5"]["engine_mismatches"],
                     f"{results['E5']['engine_runs']} runs"))
     return out
+
+
+RULE4_REF = os.path.join(HERE, "results", "strictness-20261122-134924.json")
+
+
+def rule4_check(results):
+    """Plan 07 rule 4: every arm that existed in strictness-20261122-134924.json must reproduce its aggregates
+    exactly (E1-E4, every setting and load; only full 50 x 60 runs are comparable)."""
+    if not os.path.exists(RULE4_REF):
+        return []
+    ref = json.load(open(RULE4_REF))["results"]
+    compared, diffs = 0, []
+    for ex in ("E1", "E2", "E3", "E4"):
+        if ex not in results or ex not in ref:
+            continue
+        pairs = [("", ref[ex], results[ex])] if ex == "E1" else \
+            [(k, ref[ex][k], results[ex].get(k)) for k in ref[ex]]
+        for key, old, new in pairs:
+            for load in ("medium", "high"):
+                if not new or load not in new:
+                    continue
+                for arm, agg in old[load]["agg"].items():
+                    compared += 1
+                    if any(list(new[load]["agg"][arm][m]) != v for m, v in agg.items()):
+                        diffs.append(f"{ex} {key} {load} {arm}")
+    if not compared:
+        return []
+    return [(f"rule 4: existing arms unchanged vs strictness-20261122-134924.json ({compared} arm tables)",
+             not diffs, ", ".join(diffs[:5]))]
 
 
 def strip_runs(js):
