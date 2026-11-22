@@ -126,12 +126,14 @@ def guarded(fn):
       - starvation cap: once waited >= W_max, take the best feasible tier;
       - a policy that waits although a tier is feasible gets a timer at arrived + W_max at the latest, so the cap
         is actually applied even if no other event happens."""
-    def decide(job, now, inv, running, cfg):
+    def decide(job, now, inv, running, cfg, ahead=()):
         feas = feasible_tiers(inv, job)
         waited = now - job["arrived"]
         if feas and waited >= cfg.wmax - EPS:
             return Place(feas[0])
-        d = fn(job, now, inv, running, cfg, feas)
+        # `ahead` (queued jobs before this one, FIFO) is passed only to policies that ask for it (D+)
+        d = fn(job, now, inv, running, cfg, feas, ahead) if getattr(fn, "wants_ahead", False) else \
+            fn(job, now, inv, running, cfg, feas)
         if isinstance(d, Place):
             if d.tier not in feas:
                 raise AssertionError(f"{fn.__module__}: Place({d.tier}) on an infeasible tier")

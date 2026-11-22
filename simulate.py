@@ -227,7 +227,7 @@ def run_policy(decide, tasks, inv0, seed, cfg):
     def schedule(now):
         for t in list(queue):
             snap = [(now + remaining_estimate(r["t"]["est"], now - r["start"]), r["p"]) for r in running.values()]
-            d = decide(t, now, inv, snap, cfg)
+            d = decide(t, now, inv, snap, cfg, queue[:queue.index(t)])   # jobs ahead: used only by D+
             v = vol.setdefault(t["id"], [0.0, None])  # voluntary wait: waiting although some tier was feasible
             if v[1] is not None:
                 v[0] += now - v[1]
@@ -514,6 +514,9 @@ ARM_A = ("A", "immediate", {})
 ARMS_E1 = [ARM_A, ("B(5)", "delay", {"delay": 5}), ("B(10)", "delay", {"delay": 10}), ("B(20)", "delay", {"delay": 20}),
            ("C(0.005)", "expected_wait", {"alpha": 0.005}), ("C(0.01)", "expected_wait", {"alpha": 0.01}),
            ("C(0.02)", "expected_wait", {"alpha": 0.02}), ("D", "completion", {}), ("F", "skirental", {})]
+ARM_DQ = ("D+", "completion_q", {})                  # FU5
+NEW_ARMS = [ARM_DQ]
+ARMS_E1 = ARMS_E1 + NEW_ARMS
 
 
 def compare(arms, a, setting, label="", subgroups=False):
@@ -560,7 +563,7 @@ def experiment_e1(a):
 
 
 def experiment_e2(a):
-    arms = [ARM_A, ("B(10)", "delay", {"delay": 10}), ("D", "completion", {}), ("F", "skirental", {})]
+    arms = [ARM_A, ("B(10)", "delay", {"delay": 10}), ("D", "completion", {}), ("F", "skirental", {})] + NEW_ARMS
     md, js = ["\n## E2: estimation noise (perf model on), D and F with A and B(10) as reference\n"], {}
     for sigma in (0.0, 0.5, 1.0):
         for bias in (1.0, 2.0, 5.0):
@@ -572,7 +575,7 @@ def experiment_e2(a):
 
 def experiment_e3(a):
     arms = [ARM_A, ("B(10)", "delay", {"delay": 10}), ("C(0.01)", "expected_wait", {"alpha": 0.01}),
-            ("D", "completion", {}), ("F", "skirental", {})]
+            ("D", "completion", {}), ("F", "skirental", {})] + NEW_ARMS
     md, js = ["\n## E3: sensitivity to the communication fraction c (all c scaled; σ = 0)\n"], {}
     for scale in (0.0, 0.5, 1.0, 1.5):
         m, j = compare(arms, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=scale), f"c × {scale}, ",
@@ -583,7 +586,7 @@ def experiment_e3(a):
 
 
 def experiment_e4(a):
-    arms = [ARM_A, ("D", "completion", {}), ("F", "skirental", {})]
+    arms = [ARM_A, ("D", "completion", {}), ("F", "skirental", {})] + NEW_ARMS
     md, js = ["\n## E4: W_max sensitivity (perf model on, σ = 0)\n"], {}
     for wmax in (60.0, 120.0, 240.0):
         m, j = compare(arms, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=1.0, cfg={"wmax": wmax}),
