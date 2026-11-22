@@ -10,6 +10,8 @@
   python3 topo.py test [IDs...]     run scenarios, compare with expectation, write results/
   python3 topo.py gen task.yaml     claim generator: task spec -> ResourceClaim (--offline: from topology.yaml)
   python3 topo.py score task.yaml   scorer: rank placements, print the pinned claim (--scorer, --k, --offline)
+  python3 topo.py explain S5d --offline   feasibility check: per node/stage why a claim can or cannot be allocated
+                                          (scenario ID replayed offline, or a claim YAML: live, or --offline)
   python3 topo.py down              delete the cluster
 """
 import argparse, concurrent.futures as cf, datetime, json, math, os, re, shutil, subprocess, sys, time
@@ -1529,6 +1531,31 @@ def cmd_score(a):
     print(yaml.safe_dump(claim_obj(name, dev["requests"], dev.get("constraints")), sort_keys=False))
 
 
+def cmd_explain(a):
+    """Feasibility check (H2): per node and stage, why a claim can or cannot be allocated.
+    Target = a scenario ID (replayed offline with its holds, every claim explained in order) or a claim YAML file
+    (explained against the live cluster, or the empty topology with --offline)."""
+    import explain
+    topo_nodes = load_topology()
+    sc = next((s for s in load_scenarios() if s["id"].lower() == a.target.lower()), None)
+    if sc is not None:
+        if not a.offline:
+            die("a scenario ID is replayed offline (holds included): add --offline, or pass a claim YAML for a live check")
+        reports = explain.explain_scenario(sc, topo_nodes)
+    else:
+        if not os.path.exists(a.target):
+            die(f"{a.target}: neither a scenario ID nor a file")
+        docs = [d for d in yaml.safe_load_all(open(a.target)) if d]
+        ns = {d["metadata"]["name"]: d["metadata"].get("labels") or {} for d in docs if d.get("kind") == "Namespace"}
+        inv = explain.offline_inventory(topo_nodes) if a.offline else explain.live_inventory(topo_nodes)
+        claims = explain.claims_in(docs) or die(f"{a.target}: no ResourceClaim or ResourceClaimTemplate in the file")
+        reports = [explain.explain(c, inv, ns_labels=ns) for c in claims]
+    if a.json:
+        print(json.dumps([explain.strip(r) for r in reports], indent=1))
+    else:
+        print("\n\n".join(explain.render(r) for r in reports))
+
+
 def cmd_down(a):
     need_tools("kind")
     sh(["kind", "delete", "cluster", "--name", CLUSTER])
@@ -1547,6 +1574,8 @@ def main():
     g = sp.add_parser("gen"); g.add_argument("task"); g.add_argument("--offline", action="store_true"); g.set_defaults(f=cmd_gen)
     c = sp.add_parser("score"); c.add_argument("task"); c.add_argument("--scorer", default="frag_aware", choices=sorted(SCORERS))
     c.add_argument("--k", type=int, default=3); c.add_argument("--offline", action="store_true"); c.set_defaults(f=cmd_score)
+    x = sp.add_parser("explain"); x.add_argument("target", help="scenario ID (offline replay) or claim YAML")
+    x.add_argument("--offline", action="store_true"); x.add_argument("--json", action="store_true"); x.set_defaults(f=cmd_explain)
     sp.add_parser("down").set_defaults(f=cmd_down)
     a = ap.parse_args()
     a.f(a)
