@@ -384,30 +384,10 @@ def tolerate(req, effect, seconds=None):
     return req
 
 
-def synthetic_slices(topo):
-    """ResourceSlices the driver SHOULD publish for topology.yaml (same shape as live ones), for offline generation."""
-    out = []
-    for n in topo.values():
-        devs = []
-        for dev, root, mem, _ in n.gpus():
-            devs.append({"name": dev, "attributes": {"index": {"int": int(dev.split("-")[1])}, "model": {"string": GPU_MODEL},
-                                                     PCIE: {"string": root}},
-                         "capacity": {"memory": {"value": f"{mem}Gi"}, "compute": {"value": str(GPU_COMPUTE * mem // GPU_MEM_GI)}}})
-        out.append({"spec": {"driver": n.gpu_driver, "devices": devs}})
-        if n.n_nic:
-            out.append({"spec": {"driver": n.nic_driver, "devices": [
-                {"name": dev, "attributes": {PCIE: {"string": root}},
-                 "capacity": {"ingressBandwidth": {"value": f"{NIC_GBPS}G"}, "egressBandwidth": {"value": f"{NIC_GBPS}G"}}}
-                for dev, root in n.nics()]}})
-    return out
-
-
-def caps_offline(topo):
-    return claimgen.Caps(device_classes(topo), synthetic_slices(topo))
-
-
-def caps_live():
-    return claimgen.Caps(kjson("get", "deviceclasses")["items"], kjson("get", "resourceslices")["items"])
+# Claim-generator capability sources: defined in claimgen.py (all generator code lives there); same names kept here.
+synthetic_slices = claimgen.synthetic_slices
+caps_offline = claimgen.caps_offline
+caps_live = claimgen.caps_live
 
 
 def inventory_live(topo):
@@ -1501,14 +1481,8 @@ def cmd_test(a):
 
 
 def cmd_gen(a):
-    """Task spec -> claim. Live discovery by default; --offline derives capabilities from topology.yaml."""
-    raw = yaml.safe_load(open(a.task))
-    task = raw.get("task", raw)
-    caps = caps_offline(load_topology()) if a.offline else caps_live()
-    devices, rep = claimgen.compile_task(task, caps)
-    name = re.sub(r"[^a-z0-9-]", "-", str(task.get("name", "generated")).lower())
-    print("# claimgen report: " + json.dumps(rep, sort_keys=True))
-    print(yaml.safe_dump(claim_obj(name, devices["requests"], devices.get("constraints")), sort_keys=False))
+    """Task spec -> claim (implemented in claimgen.py)."""
+    claimgen.print_generated(a.task, a.offline)
 
 
 def cmd_score(a):

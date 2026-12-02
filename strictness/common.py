@@ -1,13 +1,21 @@
-"""Shared pieces of the strictness policies (H4): decisions, tiers, performance model, expected wait, guards.
+"""Simulator-side shared pieces of the strictness experiments: decision types, settings, job setup.
 
-Every policy has the same interface
+The policies themselves (immediate.py = A, completion.py = B, completion_q.py = C) are self-contained and do NOT
+import this module. This module serves the simulator (simulate.py) and the tests:
 
-    decide(job, now, inv, running, cfg) -> Place(tier) | Wait(until)
+  Place / Wait     decision types; compare equal to the same-named types defined in every policy file
+  is_place/is_wait type checks that work for a decision from any policy file
+  Cfg              the settings every policy reads: wmax (starvation cap) and lam (frag_aware weight)
+  factor           performance model: actual_runtime = base * ((1 - c) + c / q)
+  C_BY_CLASS       communication fraction c per class
+  job_class, make_tiers, ref_quality, tier_task, placements, best, feasible_tiers
+                   job setup (class, tier ladder, reference qualities) and placement inside a tier
 
+Policy interface (every policy file):  decide(job, now, inv, running, cfg, ahead=()) -> Place(tier) | Wait(until)
   job      dict: gpus, needs_nic, locality, tiers (["root", "node"] | ["root"] | ["node"]), arrived, est, c, q_ref
   inv      scoring.inventory.Inventory (current free/used GPUs)
   running  [(estimated end time, Placement)] of the running jobs (estimates, not the true end times)
-  cfg      Cfg (W_max, D, alpha, lambda)
+  cfg      Cfg (W_max, lambda)
 
 Place(k) means "allocate now on tier k" (frag_aware then picks the placement inside tier k). Wait(until) means
 "re-decide at `until`" (a timer); Wait(None) means "re-decide at the next arrival/completion".
@@ -22,22 +30,47 @@ C_BY_CLASS = {"training": 0.4, "io_heavy": 0.3, "inference": 0.1, "generic": 0.0
 EPS = 1e-9
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Place:
+    """Allocate now on tier `tier`. Equal to any Place with the same tier, from whichever file it comes."""
     tier: int
 
+    def __eq__(self, other):
+        return type(other).__name__ == "Place" and other.tier == self.tier
 
-@dataclass(frozen=True)
+    def __hash__(self):
+        return hash(("Place", self.tier))
+
+
+@dataclass(frozen=True, eq=False)
 class Wait:
+    """Re-decide at `until` (a timer); until=None means at the next arrival/completion."""
     until: float = None
+
+    def __eq__(self, other):
+        return type(other).__name__ == "Wait" and other.until == self.until
+
+    def __hash__(self):
+        return hash(("Wait", self.until))
+
+
+def is_place(d):
+    """True for a Place decision from any policy file."""
+    return type(d).__name__ == "Place"
+
+
+def is_wait(d):
+    """True for a Wait decision from any policy file."""
+    return type(d).__name__ == "Wait"
 
 
 @dataclass
 class Cfg:
     wmax: float = 120.0                 # starvation cap: a preferred job takes its best feasible tier once waited >= wmax
-    delay: float = 10.0                 # policy B
-    alpha: float = 0.01                 # policy C
     lam: float = frag_aware.LAMBDA      # frag_aware weight for the placement inside a tier
+    cap_k: float = None                 # policy E only: break-even multiplier (None = the file's CAP_K)
+    scorer: str = "frag_aware"          # simulator only: who picks the placement inside the chosen tier
+                                        # (frag_aware | dra_default = stock DRA first fit | best_fit = tightest root)
 
 
 def factor(c, q):
@@ -94,54 +127,3 @@ def ref_quality(job, inv0):
         out.append(max((quality(p) for p in ps), default=1.0))
         earlier |= {p.describe() for p in placements(inv0, job, k)}
     return out
-
-
-def expected_wait(inv, job, k, now, running, wmax):
-    """E[wait_k]: 0 if tier k is feasible now; otherwise release the running jobs' GPUs in order of their ESTIMATED
-    end times (into a copy of the inventory) until tier k becomes feasible. Capped at wmax.
-    -> (E[wait_k], inventory at that moment, or None if not feasible within wmax)."""
-    if placements(inv, job, k):
-        return 0.0, inv
-    sim = inv.copy()
-    for end, p in sorted(running, key=lambda x: (x[0], x[1].describe())):
-        if end - now >= wmax:
-            break
-        sim.release(p)
-        if placements(sim, job, k):
-            return max(0.0, end - now), sim
-    return wmax, None
-
-
-def tier_quality(inv_at, job, k, lam=frag_aware.LAMBDA):
-    """Quality of frag_aware's best tier-k placement on inv_at (the reference quality if unknown)."""
-    if inv_at is None:
-        return job["q_ref"][k]
-    b = best(inv_at, job, k, lam)
-    return quality(b) if b else job["q_ref"][k]
-
-
-def guarded(fn):
-    """Wrap a policy with the guards every arm shares (plan §2.1):
-      - required jobs only have tier 1 (their ladder is ["root"]), so they can only wait, never fall back;
-      - starvation cap: once waited >= W_max, take the best feasible tier;
-      - a policy that waits although a tier is feasible gets a timer at arrived + W_max at the latest, so the cap
-        is actually applied even if no other event happens."""
-    def decide(job, now, inv, running, cfg, ahead=()):
-        feas = feasible_tiers(inv, job)
-        waited = now - job["arrived"]
-        if feas and waited >= cfg.wmax - EPS:
-            return Place(feas[0])
-        # `ahead` (queued jobs before this one, FIFO) is passed only to policies that ask for it (D+)
-        d = fn(job, now, inv, running, cfg, feas, ahead) if getattr(fn, "wants_ahead", False) else \
-            fn(job, now, inv, running, cfg, feas)
-        if isinstance(d, Place):
-            if d.tier not in feas:
-                raise AssertionError(f"{fn.__module__}: Place({d.tier}) on an infeasible tier")
-            return d
-        if feas:
-            cap = job["arrived"] + cfg.wmax
-            return Wait(cap if d.until is None else min(d.until, cap))
-        return d
-    decide.__name__ = getattr(fn, "__name__", "decide")
-    decide.__module__ = getattr(fn, "__module__", __name__)
-    return decide

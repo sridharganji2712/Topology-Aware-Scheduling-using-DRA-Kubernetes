@@ -1,0 +1,44 @@
+{
+ "created": "2026-11-29 05:32",
+ "args": {
+  "iters": 100,
+  "seeds_per_iter": 14,
+  "group": 8,
+  "lr": 0.001,
+  "init_bias": -3.0,
+  "check_every": 10,
+  "seed": 1000,
+  "procs": 7,
+  "out": "models/rl_override_v1"
+ },
+ "features": [
+  "gpus",
+  "needs_nic",
+  "est",
+  "c",
+  "waited",
+  "q_ref0",
+  "q_ref1",
+  "q1_now",
+  "fb_cost",
+  "ewait0",
+  "ewait0_ok",
+  "free_frac",
+  "max_root_free",
+  "ahead",
+  "running",
+  "next_end",
+  "base_wait"
+ ],
+ "base_policy": "completion_q",
+ "train_seconds": 2427.9,
+ "training_seeds": [
+  1000,
+  2399
+ ],
+ "check_seeds": [
+  500000,
+  500019
+ ],
+ "torch": "2.15.0+cpu"
+}

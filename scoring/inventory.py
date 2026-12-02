@@ -79,12 +79,26 @@ class Inventory:
         self.nics = sorted(nics, key=lambda n: (n.node, n.name))
         self.used = set(used)                      # {(node, gpu name)}
         self.nodes = sorted({g.node for g in self.gpus})
+        # per-node indexes (same order as self.gpus / self.nics), so free() and nics_on() do not scan the cluster
+        self._gpus_by_node, self._nics_by_node = {}, {}
+        for g in self.gpus:
+            self._gpus_by_node.setdefault(g.node, []).append(g)
+        for n in self.nics:
+            self._nics_by_node.setdefault(n.node, []).append(n)
 
     def copy(self):
-        return Inventory(self.gpus, self.nics, self.used)
+        """A copy with its own `used` set; the device lists and indexes never change, so they are shared."""
+        c = Inventory.__new__(Inventory)
+        c.gpus, c.nics, c.nodes = self.gpus, self.nics, self.nodes
+        c._gpus_by_node, c._nics_by_node = self._gpus_by_node, self._nics_by_node
+        c.used = set(self.used)
+        return c
 
     def free(self, node):
-        return [g for g in self.gpus if g.node == node and (node, g.name) not in self.used]
+        return [g for g in self._gpus_by_node.get(node, ()) if (node, g.name) not in self.used]
+
+    def nics_on(self, node):
+        return self._nics_by_node.get(node, [])
 
     def take(self, p):
         self.used |= {(g.node, g.name) for g in p.gpus}
@@ -125,7 +139,7 @@ def candidates(inv, task):
         free = inv.free(node)
         if len(free) < g_need:
             continue
-        nics = [n for n in inv.nics if n.node == node]
+        nics = inv.nics_on(node)
         if need_nic and not nics:
             continue
         by_root = {}
@@ -153,27 +167,34 @@ def quality(p):
     return min(bws) / max(COST["gpu_gpu"]["same_root"], COST["gpu_nic"]["same_root"])
 
 
-def capacity(inv):
-    """How many 'useful' job shapes the free GPUs can still host (weighted). Higher = less fragmented."""
+def node_capacity(free):
+    """capacity() of ONE node, given its free GPUs (an integer)."""
+    per_root = {}
+    for g in free:
+        per_root[g.root] = per_root.get(g.root, 0) + 1
     c = 0
-    for node in inv.nodes:
-        free = inv.free(node)
-        per_root = {}
-        for g in free:
-            per_root[g.root] = per_root.get(g.root, 0) + 1
-        for (scope, k), w in FRAG_SHAPES.items():
-            c += w * (len(free) // k if scope == "node" else sum(v // k for v in per_root.values()))
+    for (scope, k), w in FRAG_SHAPES.items():
+        c += w * (len(free) // k if scope == "node" else sum(v // k for v in per_root.values()))
     return c
 
 
-def frag_penalty(inv, p):
-    """Share (0..1) of the cluster's remaining useful capacity that this placement destroys (0 = harmless)."""
-    before = capacity(inv)
+def capacity(inv):
+    """How many 'useful' job shapes the free GPUs can still host (weighted). Higher = less fragmented."""
+    return sum(node_capacity(inv.free(node)) for node in inv.nodes)
+
+
+def frag_penalty(inv, p, before=None):
+    """Share (0..1) of the cluster's remaining useful capacity that this placement destroys (0 = harmless).
+    A placement only changes its own node, and capacity is an integer sum over nodes, so only that node is recounted
+    (exactly the same value as recounting the whole cluster). `before` = capacity(inv), if the caller has it."""
+    if before is None:
+        before = capacity(inv)
     if not before:
         return 0.0
-    after = inv.copy()
-    after.take(p)
-    return (before - capacity(after)) / before
+    free = inv.free(p.node)
+    taken = {g.name for g in p.gpus}
+    after_node = node_capacity([g for g in free if g.name not in taken])
+    return (node_capacity(free) - after_node) / before
 
 
 def leftover(inv, p):

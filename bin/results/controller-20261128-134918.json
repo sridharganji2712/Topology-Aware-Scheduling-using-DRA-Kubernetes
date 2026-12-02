@@ -1,0 +1,75 @@
+[
+ {
+  "ok": true,
+  "got": "checks {'gated_at_admission': True, 'claim_ref': True, 'no_claim_before_decision': True, 'claim_owned_by_pod': True, 'gate_removed': True, 'env_matches_allocation': True, 'claim_released_after_completion': True}",
+  "checks": {
+   "gated_at_admission": true,
+   "claim_ref": true,
+   "no_claim_before_decision": true,
+   "claim_owned_by_pod": true,
+   "gate_removed": true,
+   "env_matches_allocation": true,
+   "claim_released_after_completion": true
+  },
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 1.1,
+  "ewait": "node: E[wait] 0s, completion 30s",
+  "reason": "node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L1",
+  "seconds": 26.3,
+  "controller_log": [
+   "13:48:50   l1: place on tier node (policy completion_q; est 30s from annotation); claim l1-topo alternatives ['pick1', 'pick2', 'pick3', 'node']",
+   "13:48:50   l1-topo: allocated gpu-0",
+   "13:48:50 [13:48:50] placed=('l1', 'node') waiting=[] released=[] errors=0",
+   "13:49:15   l1: finished; claim l1-topo released",
+   "13:49:15 [13:49:15] placed=None waiting=[] released=['l1'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:root roots ['pci0000:00'] ['gpu-0', 'gpu-1', 'nic-0']",
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 1.5,
+  "ewait": "root: E[wait] 0s, completion 1200s; node: E[wait] 0s, completion 1200s",
+  "reason": "root: feasible now | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L2",
+  "seconds": 3.1,
+  "controller_log": [
+   "13:49:16   l2: place on tier root (policy completion_q; est 1200s from annotation); claim l2-topo alternatives ['pick1', 'pick2', 'root', 'node']",
+   "13:49:17   l2-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:49:17 [13:49:17] placed=('l2', 'root') waiting=[] released=[] errors=0"
+  ]
+ }
+]

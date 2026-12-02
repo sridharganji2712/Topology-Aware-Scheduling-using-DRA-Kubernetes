@@ -34,8 +34,9 @@ import statistics
 import topo
 from scoring import SCORERS, frag_aware
 from scoring.inventory import PERF_MODEL_COST, Inventory, candidates, capacity, cost_overrides, quality
-from strictness import POLICIES, Cfg, Place, estimate, factor
-from strictness.common import EPS, best, feasible_tiers, job_class, make_tiers, ref_quality, C_BY_CLASS
+from strictness import NEW_FROM_OLD_LABEL, POLICIES, Cfg, estimate, factor, is_place
+from strictness.common import (EPS, best, feasible_tiers, job_class, make_tiers, placements, ref_quality, tier_task,
+                               C_BY_CLASS)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOADS = {"medium": 7.0, "high": 4.0}         # mean inter-arrival time (time units); job duration is 20..60
@@ -195,7 +196,6 @@ def enrich(tasks, seed, inv0, perf, sigma=0.0, bias=1.0, c_scale=1.0):
     so workload() draws are unchanged and every arm sees the same estimation noise for a seed.
     est = base * lognormal(0, sigma) * bias (sigma = 0 and bias = 1 give est == base exactly)."""
     rng = random.Random(f"est-{seed}")
-    urng = random.Random(f"skirental-u-{seed}")       # FU6: per-job u for F_r, its own stream (est draws unchanged)
     out = []
     for t in tasks:
         j = dict(t)
@@ -206,7 +206,6 @@ def enrich(tasks, seed, inv0, perf, sigma=0.0, bias=1.0, c_scale=1.0):
         j["tiers"] = make_tiers(t["gpus"], t["needs_nic"], t["locality"], inv0)
         j["arrived"] = t["arrive"]
         j["q_ref"] = ref_quality(j, inv0)
-        j["u"] = urng.random()
         out.append(j)
     return out
 
@@ -217,25 +216,83 @@ def remaining_estimate(est, elapsed):
     return estimate.remaining(est, elapsed)[0]
 
 
-def run_policy(decide, tasks, inv0, seed, cfg):
+def run_policy(decide, tasks, inv0, seed, cfg, keep_jobs=False):
     """Event-driven run: arrivals, completions and timers. On every event the queue is scanned FIFO with backfill
     (as in run()); each job gets decide(...) -> Place(tier) (frag_aware picks the placement inside the tier) or
-    Wait(until) (a timer at `until`). Runtime = base * factor(c, quality) (c = 0 when the perf model is off)."""
+    Wait(until) (a timer at `until`). Runtime = base * factor(c, quality) (c = 0 when the perf model is off).
+    Drives run_policy_steps(); the policies A, B, C never ask for an agent action, so it never pauses.
+    keep_jobs=True adds result["jobs"] (one record per placed job, by id); it changes nothing else."""
+    gen = run_policy_steps(decide, tasks, inv0, seed, cfg, keep_jobs)
+    try:
+        next(gen)
+    except StopIteration as stop:
+        return stop.value[0]
+    gen.close()
+    raise RuntimeError("run_policy: the policy asked for an agent action (Ask); drive run_policy_steps() instead")
+
+
+def run_policy_steps(decide, tasks, inv0, seed, cfg, keep_jobs=False):
+    """run_policy() as a generator (plan 11 P2: the steppable engine for RL training).
+
+    When decide() returns an Ask (strictness/rl.py, training mode: only in the dilemma state), the run PAUSES and
+    yields a context dict (job, now, inv, running, ahead, queue, cfg, area, in_system); the caller sends back an action
+    (Ask.FALL_BACK or Ask.WAIT) and the run continues with ask.fall_back or ask.wait as the decision. A decide() that
+    never returns an Ask never yields, so it follows exactly the old code path.
+    area = integral over time of the number of jobs in the system (arrived, not finished) up to `now`; over a whole
+    episode it equals the sum of all JCTs (the RL reward of plan 11 D4 is minus its increments).
+    Returns (result dict as run_policy, final area)."""
     inv = inv0.copy()
     queue, deps, timers, recs, caps = [], [], [], {}, []
     pending, running, vol = {}, {}, {}
     i, now, end, wakeups = 0, 0.0, 0.0, 0
+    area, in_sys = 0.0, 0
+    busy_area, stranded_area, stranded_now = 0.0, 0.0, 0     # GPU-time busy; GPU-time stranded (see stranded())
+    place_rng = random.Random(f"place-{seed}") if cfg.scorer != "frag_aware" else None
+
+    def place_in_tier(t, tier):
+        """The placement inside the chosen tier: frag_aware (default, the old path) or a baseline scorer."""
+        if cfg.scorer == "frag_aware":
+            return best(inv, t, tier, cfg.lam)
+        ranked = SCORERS[cfg.scorer].rank(inv, tier_task(t, tier), place_rng)
+        if not ranked:
+            raise AssertionError(f"{cfg.scorer}: no placement in feasible tier {tier}")
+        return ranked[0]
+
+    def stranded():
+        """Free GPUs that NO queued job can use in any of its tiers right now (0 when nobody waits). GPUs of one PCIe
+        root are interchangeable, so a free GPU counts as usable when some feasible placement of a queued job takes a
+        GPU from its root."""
+        if not queue:
+            return 0
+        usable = set()
+        for t in queue:
+            for k in range(len(t["tiers"])):
+                for p in placements(inv, t, k):
+                    usable |= {(g.node, g.root) for g in p.gpus}
+        return sum(1 for g in inv.gpus if (g.node, g.name) not in inv.used and (g.node, g.root) not in usable)
+
+    def advance(to):
+        nonlocal area, busy_area, stranded_area
+        dt = to - now
+        area += in_sys * dt
+        busy_area += len(inv.used) * dt
+        stranded_area += stranded_now * dt
 
     def schedule(now):
         for t in list(queue):
             snap = [(now + remaining_estimate(r["t"]["est"], now - r["start"]), r["p"]) for r in running.values()]
-            d = decide(t, now, inv, snap, cfg, queue[:queue.index(t)])   # jobs ahead: used only by D+
+            ahead = queue[:queue.index(t)]
+            d = decide(t, now, inv, snap, cfg, ahead)   # jobs ahead: used only by C (and the RL features)
+            if type(d).__name__ == "Ask":             # training only: pause and let the agent choose
+                action = yield {"job": t, "now": now, "inv": inv, "running": snap, "ahead": ahead, "queue": queue,
+                                "cfg": cfg, "area": area, "in_system": in_sys, "ask": d}
+                d = d.fall_back if action == d.FALL_BACK else d.wait
             v = vol.setdefault(t["id"], [0.0, None])  # voluntary wait: waiting although some tier was feasible
             if v[1] is not None:
                 v[0] += now - v[1]
                 v[1] = None
-            if isinstance(d, Place):
-                p = best(inv, t, d.tier, cfg.lam)
+            if is_place(d):                           # a Place from any (self-contained) policy file
+                p = place_in_tier(t, d.tier)
                 inv.take(p)
                 queue.remove(t)
                 q = quality(p)
@@ -255,24 +312,34 @@ def run_policy(decide, tasks, inv0, seed, cfg):
         nd = deps[0][0] if deps else math.inf
         nt = timers[0][0] if timers else math.inf
         if na <= nd and na <= nt:
+            advance(na)
             now = na
+            in_sys += 1
             caps.append(capacity(inv))
             queue.append(tasks[i])
             i += 1
         elif nd <= nt:
-            now, jid, p = heapq.heappop(deps)
+            td, jid, p = heapq.heappop(deps)
+            advance(td)
+            now = td
+            in_sys -= 1
             end = now
             inv.release(p)
             running.pop(jid)
         else:
-            now, jid = heapq.heappop(timers)
+            tt, jid = heapq.heappop(timers)
+            advance(tt)
+            now = tt
             if pending.get(jid) != now:
                 continue                              # superseded by an earlier timer
             del pending[jid]
             if not any(t["id"] == jid for t in queue):
                 continue                              # already placed
             wakeups += 1
-        schedule(now)
+        yield from schedule(now)
+        stranded_now = stranded()                     # holds until the next event
+    t0 = tasks[0]["arrive"] if tasks else 0.0         # utilisation window: first arrival -> last completion
+    window = len(inv.gpus) * (end - t0) if end > t0 else 0.0
     placed = list(recs.values())
     multi = [r for r in placed if r["t"]["gpus"] > 1]
     nic = [r for r in placed if r["t"]["needs_nic"]]
@@ -282,7 +349,7 @@ def run_policy(decide, tasks, inv0, seed, cfg):
     waits = sorted(r["wait"] for r in placed)
     jct = sorted(r["wait"] + r["actual"] for r in placed)
     pick = lambda xs: xs[int(0.95 * (len(xs) - 1))] if xs else 0
-    return {
+    result = {
         "placed_pct": 100 * len(placed) / len(tasks),
         "mean_jct": statistics.mean(jct) if jct else 0,
         "p95_jct": pick(jct),
@@ -305,7 +372,21 @@ def run_policy(decide, tasks, inv0, seed, cfg):
         "wmax": cfg.wmax,
         "makespan": end,
         "sub": subgroup_stats(placed, len(tasks)),
+        # evaluation metrics (2026-11-29), measured over the window first arrival -> last completion:
+        "util_pct": 100 * busy_area / window if window else 0.0,             # GPU-time busy / GPU-time available
+        "stranded_gpus": stranded_area / (end - t0) if end > t0 else 0.0,   # mean free GPUs no queued job can use
+        "throughput": len(placed) / (end - t0) if end > t0 else 0.0,        # jobs completed per time unit
     }
+    if keep_jobs:                                     # per-job records (two-configuration report); read-only extract
+        result["jobs"] = [{"id": r["t"]["id"], "cls": r["t"]["cls"], "gpus": r["t"]["gpus"],
+                           "needs_nic": r["t"]["needs_nic"], "locality": r["t"]["locality"],
+                           "tiers": list(r["t"]["tiers"]), "tier": r["tier"], "tier_name": r["t"]["tiers"][r["tier"]],
+                           "arrive": r["t"]["arrive"], "base": r["t"]["base"], "wait": r["wait"],
+                           "runtime": r["actual"], "jct": r["wait"] + r["actual"], "quality": r["q"],
+                           "node": r["p"].node, "roots_spanned": r["p"].roots_spanned,
+                           "nic_aligned": r["p"].nic_aligned}
+                          for r in sorted(placed, key=lambda r: r["t"]["id"])]
+    return result, area
 
 
 # FU2: subgroups are defined from the JOB (its ladder and class), never from what happened to it, so they are the
@@ -513,13 +594,14 @@ def subgroup_sanity(runs, base, label):
 
 
 ARM_A = ("A", "immediate", {})
-ARMS_E1 = [ARM_A, ("B(5)", "delay", {"delay": 5}), ("B(10)", "delay", {"delay": 10}), ("B(20)", "delay", {"delay": 20}),
-           ("C(0.005)", "expected_wait", {"alpha": 0.005}), ("C(0.01)", "expected_wait", {"alpha": 0.01}),
-           ("C(0.02)", "expected_wait", {"alpha": 0.02}), ("D", "completion", {}), ("F", "skirental", {})]
-ARM_DQ = ("D+", "completion_q", {})                  # FU5
-ARM_FR = ("F_r", "skirental_rand", {})               # FU6
-NEW_ARMS = [ARM_DQ, ARM_FR]
-ARMS_E1 = ARMS_E1 + NEW_ARMS
+ARM_B = ("B", "completion", {})                     # was "D" up to 2026-11-22
+ARM_C = ("C", "completion_q", {})                   # was "D+" up to 2026-11-22 (FU5)
+# The policies kept (2026-11-28). Removed, by their OLD labels: B(5/10/20) delay, C(0.005/0.01/0.02) expected_wait,
+# F skirental, F_r skirental_rand; their results stay in results/strictness-20261122-*.json and docs/06, docs/08.
+ARMS = [ARM_A, ARM_B, ARM_C]
+# CAUTION: in the reference reports B/C were "delay"/"expected_wait"; their D/D+ are today's B/C (NEW_FROM_OLD_LABEL).
+ARMS_E1 = ARMS
+REMOVED_ARMS = {"B(5)", "B(10)", "B(20)", "C(0.005)", "C(0.01)", "C(0.02)", "F", "F_r"}
 
 
 def compare(arms, a, setting, label="", subgroups=False):
@@ -566,8 +648,8 @@ def experiment_e1(a):
 
 
 def experiment_e2(a):
-    arms = [ARM_A, ("B(10)", "delay", {"delay": 10}), ("D", "completion", {}), ("F", "skirental", {})] + NEW_ARMS
-    md, js = ["\n## E2: estimation noise (perf model on), D and F with A and B(10) as reference\n"], {}
+    arms = ARMS
+    md, js = ["\n## E2: estimation noise (perf model on), B and C with A as reference\n"], {}
     for sigma in (0.0, 0.5, 1.0):
         for bias in (1.0, 2.0, 5.0):
             m, j = compare(arms, a, setting(a, perf=True, sigma=sigma, bias=bias, c_scale=1.0), f"σ = {sigma}, bias = {bias}, ")
@@ -577,8 +659,7 @@ def experiment_e2(a):
 
 
 def experiment_e3(a):
-    arms = [ARM_A, ("B(10)", "delay", {"delay": 10}), ("C(0.01)", "expected_wait", {"alpha": 0.01}),
-            ("D", "completion", {}), ("F", "skirental", {})] + NEW_ARMS
+    arms = ARMS
     md, js = ["\n## E3: sensitivity to the communication fraction c (all c scaled; σ = 0)\n"], {}
     for scale in (0.0, 0.5, 1.0, 1.5):
         m, j = compare(arms, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=scale), f"c × {scale}, ",
@@ -589,7 +670,7 @@ def experiment_e3(a):
 
 
 def experiment_e4(a):
-    arms = [ARM_A, ("D", "completion", {}), ("F", "skirental", {})] + NEW_ARMS
+    arms = ARMS
     md, js = ["\n## E4: W_max sensitivity (perf model on, σ = 0)\n"], {}
     for wmax in (60.0, 120.0, 240.0):
         m, j = compare(arms, a, setting(a, perf=True, sigma=0.0, bias=1.0, c_scale=1.0, cfg={"wmax": wmax}),
@@ -667,12 +748,12 @@ def sanity(results):
                     all(v == (0, 0) for v in zero.values()), str({k: v[0] for k, v in zero.items()})))
     if "E1" in results:
         med = results["E1"]["medium"]["agg"]
-        d, a_ = med["D"]["mean_jct"][0], med["A"]["mean_jct"][0]
-        out.append(("σ = 0: D mean JCT <= A mean JCT at medium load (E1)", d <= a_ + 1e-9, f"D {d:.2f} vs A {a_:.2f}"))
+        d, a_ = med["B"]["mean_jct"][0], med["A"]["mean_jct"][0]
+        out.append(("σ = 0: B mean JCT <= A mean JCT at medium load (E1)", d <= a_ + 1e-9, f"B {d:.2f} vs A {a_:.2f}"))
     if "E3" in results:
         blk = results["E3"]["c_scale=0.0"]
         for load in LOADS:
-            for arm in ("D", "F"):
+            for arm in ("B", "C"):
                 m, h = blk[load]["paired_vs_A"][arm]["mean_jct"]
                 out.append((f"c = 0 ({load}): {arm} behaves like A (Δ mean JCT CI includes 0)", abs(m) <= h + 1e-9,
                             f"Δ {m:+.3f} ± {h:.3f}"))
@@ -698,33 +779,41 @@ def sanity(results):
     return out
 
 
-RULE4_REF = os.path.join(HERE, "results", "strictness-20261122-134924.json")
+RULE4_REFS = [os.path.join(HERE, "results", f)
+               for f in ("strictness-20261122-134924.json", "strictness-20261122-144220.json")]
 
 
 def rule4_check(results):
-    """Plan 07 rule 4: every arm that existed in strictness-20261122-134924.json must reproduce its aggregates
-    exactly (E1-E4, every setting and load; only full 50 x 60 runs are comparable)."""
-    if not os.path.exists(RULE4_REF):
-        return []
-    ref = json.load(open(RULE4_REF))["results"]
-    compared, diffs = 0, []
-    for ex in ("E1", "E2", "E3", "E4"):
-        if ex not in results or ex not in ref:
+    """Plan 07 rule 4: every arm still in the code must reproduce its aggregates in the reference reports exactly
+    (E1-E4, every setting and load; only full 50 x 60 runs are comparable). Arms of the policies removed on
+    2026-11-28 (REMOVED_ARMS) are skipped by name; any other missing arm counts as a difference."""
+    out = []
+    for path in RULE4_REFS:
+        if not os.path.exists(path):
             continue
-        pairs = [("", ref[ex], results[ex])] if ex == "E1" else \
-            [(k, ref[ex][k], results[ex].get(k)) for k in ref[ex]]
-        for key, old, new in pairs:
-            for load in ("medium", "high"):
-                if not new or load not in new:
-                    continue
-                for arm, agg in old[load]["agg"].items():
-                    compared += 1
-                    if any(list(new[load]["agg"][arm][m]) != v for m, v in agg.items()):
-                        diffs.append(f"{ex} {key} {load} {arm}")
-    if not compared:
-        return []
-    return [(f"rule 4: existing arms unchanged vs strictness-20261122-134924.json ({compared} arm tables)",
-             not diffs, ", ".join(diffs[:5]))]
+        ref = json.load(open(path))["results"]
+        compared, diffs = 0, []
+        for ex in ("E1", "E2", "E3", "E4"):
+            if ex not in results or ex not in ref:
+                continue
+            pairs = [("", ref[ex], results[ex])] if ex == "E1" else \
+                [(k, ref[ex][k], results[ex].get(k)) for k in ref[ex]]
+            for key, old, new in pairs:
+                for load in ("medium", "high"):
+                    if not new or load not in new:
+                        continue
+                    for arm, agg in old[load]["agg"].items():
+                        if arm in REMOVED_ARMS:
+                            continue
+                        compared += 1
+                        new_arm = NEW_FROM_OLD_LABEL.get(arm, arm)     # old D -> B, old D+ -> C
+                        got = new[load]["agg"].get(new_arm)
+                        if got is None or any(list(got[m]) != v for m, v in agg.items()):
+                            diffs.append(f"{ex} {key} {load} {arm}->{new_arm}")
+        if compared:
+            out.append((f"rule 4: kept arms unchanged vs {os.path.basename(path)} ({compared} arm tables)",
+                        not diffs, ", ".join(diffs[:5])))
+    return out
 
 
 def strip_runs(js):
@@ -749,11 +838,11 @@ def strictness_main(a):
             results[ex] = js
     else:
         pols = list(POLICIES) if a.policy == "all" else [a.policy]
-        arms = [ARM_A] + [(p, p, {"delay": a.delay, "alpha": a.alpha}) for p in pols if p != "immediate"]
+        arms = [ARM_A] + [(p, p, {}) for p in pols if p != "immediate"]
         s = setting(a)
         m, js = compare(arms, a, s)
         md.append(f"\n## Policies vs A (perf model {a.perf_model}, σ = {a.sigma}, bias = {a.bias}, c × {a.c_scale}, "
-                  f"W_max = {a.wmax:g}, D = {a.delay:g}, α = {a.alpha:g})\n" + m)
+                  f"W_max = {a.wmax:g})\n" + m)
         results["single"] = js
     checks = sanity(results)
     md.append("\n## Sanity checks (plan §7.2)\n\n| check | result | detail |\n|---|---|---|\n"
@@ -777,8 +866,6 @@ def main(argv=None):
     ap.add_argument("--tasks", type=int, default=60)
     ap.add_argument("--policy", default="immediate", choices=list(POLICIES) + ["all"])
     ap.add_argument("--perf-model", default="off", choices=["on", "off"])
-    ap.add_argument("--delay", type=float, default=10.0, help="policy B: D")
-    ap.add_argument("--alpha", type=float, default=0.01, help="policy C: alpha")
     ap.add_argument("--wmax", type=float, default=120.0, help="starvation cap W_max")
     ap.add_argument("--sigma", type=float, default=0.0, help="runtime estimate noise: est = base * lognormal(0, sigma) * bias")
     ap.add_argument("--bias", type=float, default=1.0)

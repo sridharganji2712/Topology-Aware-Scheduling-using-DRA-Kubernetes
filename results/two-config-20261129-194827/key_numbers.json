@@ -1,0 +1,354 @@
+{
+ "setting": {
+  "configs": {
+   "stock-dra": {
+    "arm": "default DRA",
+    "policy": "immediate",
+    "scorer": "dra_default"
+   },
+   "ours": {
+    "arm": "ours",
+    "policy": "completion_q",
+    "scorer": "frag_aware"
+   }
+  },
+  "loads": {
+   "medium": 7.0,
+   "high": 4.0,
+   "very-high": 3.0
+  },
+  "seeds_first": 0,
+  "seeds_last": 49,
+  "tasks": 60,
+  "wmax": 120.0,
+  "perf_model": true,
+  "sigma": 0.0,
+  "bias": 1.0,
+  "c_scale": 1.0,
+  "reference": "results/evaluation-20261129-060003.json"
+ },
+ "sign_convention": "\u0394 = ours \u2212 stock-dra; for JCT negative = ours faster",
+ "mean_jct": {
+  "value": {
+   "medium": {
+    "stock-dra": 83.08119204508098,
+    "ours": 77.86982016314894
+   },
+   "high": {
+    "stock-dra": 111.03409232152538,
+    "ours": 103.9926158617261
+   },
+   "very-high": {
+    "stock-dra": 126.17882507653282,
+    "ours": 120.46111976719205
+   }
+  },
+  "source": "tables/absolute.csv (metric=mean_jct, column=mean)"
+ },
+ "mean_jct_change_pct": {
+  "value": {
+   "medium": -6.272625312241883,
+   "high": -6.34172470146289,
+   "very-high": -4.53143013962346
+  },
+  "source": "tables/paired.csv (mean_jct, rel_change_pct)"
+ },
+ "mean_jct_delta": {
+  "value": {
+   "medium": {
+    "mean": -5.211371881932035,
+    "ci95": 1.774694883633884,
+    "p": 8.637636119838679e-09
+   },
+   "high": {
+    "mean": -7.041476459799289,
+    "ci95": 1.779024346662552,
+    "p": 8.64234076237342e-15
+   },
+   "very-high": {
+    "mean": -5.717705309340769,
+    "ci95": 2.1605189085214906,
+    "p": 2.136605124174416e-07
+   }
+  },
+  "source": "tables/paired.csv (mean_jct)"
+ },
+ "mean_jct_seeds_ours_better": {
+  "value": {
+   "medium": "39/50",
+   "high": "42/50",
+   "very-high": "40/50"
+  },
+  "source": "tables/paired.csv (mean_jct, ours_better)"
+ },
+ "p95_jct_change_pct": {
+  "value": {
+   "medium": -1.1455400584345954,
+   "high": -3.7860649435351617,
+   "very-high": -2.5013420526930528
+  },
+  "source": "tables/paired.csv (p95_jct, rel_change_pct)"
+ },
+ "p95_jct_delta": {
+  "value": {
+   "medium": {
+    "mean": -3.448339036104834,
+    "ci95": 20.77916049160651,
+    "p": 0.7449801218111813
+   },
+   "high": {
+    "mean": -15.715169852593831,
+    "ci95": 14.37459181387739,
+    "p": 0.03212995728799156
+   },
+   "very-high": {
+    "mean": -10.843144051661547,
+    "ci95": 8.369970420625203,
+    "p": 0.011112399228369065
+   }
+  },
+  "source": "tables/paired.csv (p95_jct)"
+ },
+ "best_tier_gain_pts": {
+  "value": {
+   "medium": 18.608908295744193,
+   "high": 16.603349284181945,
+   "very-high": 12.515893180843175
+  },
+  "source": "tables/paired.csv (best_tier_pct, diff_mean)"
+ },
+ "mean_wait_delta": {
+  "value": {
+   "medium": -3.268582395889234,
+   "high": -5.386537826390859,
+   "very-high": -4.242517806316441
+  },
+  "source": "tables/paired.csv (mean_wait, diff_mean)"
+ },
+ "mean_runtime_delta": {
+  "value": {
+   "medium": -1.9427894860428017,
+   "high": -1.6549386334084297,
+   "very-high": -1.4751875030243276
+  },
+  "source": "tables/paired.csv (mean_runtime, diff_mean)"
+ },
+ "multi_gpu_one_root_gain_pts": {
+  "value": {
+   "medium": 13.722901364407566,
+   "high": 11.30282254872425,
+   "very-high": 10.876233347752928
+  },
+  "source": "tables/paired.csv (multi_gpu_one_root_pct, diff_mean)"
+ },
+ "gpu_nic_same_root_gain_pts": {
+  "value": {
+   "medium": 11.128968368884665,
+   "high": 8.012124210227155,
+   "very-high": 4.207050384250393
+  },
+  "source": "tables/paired.csv (gpu_nic_same_root_pct, diff_mean)"
+ },
+ "util_pct_delta": {
+  "value": {
+   "medium": {
+    "mean": -2.290437897030168,
+    "ci95": 1.5782818301115937
+   },
+   "high": {
+    "mean": -0.4049055514749425,
+    "ci95": 1.1980929268838474
+   },
+   "very-high": {
+    "mean": -1.1231022362365541,
+    "ci95": 0.7917289270895956
+   }
+  },
+  "source": "tables/paired.csv (util_pct)"
+ },
+ "holm_original": {
+  "value": {
+   "mean_jct": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "p95_jct": {
+    "medium": false,
+    "high": false,
+    "very-high": true
+   },
+   "best_tier_pct": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   }
+  },
+  "source": "results/evaluation-20261129-060003.json (vs_default.ours.*.holm; 5-configuration family, pre-registered)"
+ },
+ "holm_two_config": {
+  "value": {
+   "mean_jct": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "p95_jct": {
+    "medium": false,
+    "high": false,
+    "very-high": true
+   },
+   "mean_wait": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "mean_runtime": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "mean_slowdown": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "mean_runtime_stretch": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "best_tier_pct": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "fallbacks": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "multi_gpu_one_root_pct": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "gpu_nic_same_root_pct": {
+    "medium": true,
+    "high": true,
+    "very-high": true
+   },
+   "stranded_gpus": {
+    "medium": false,
+    "high": false,
+    "very-high": false
+   },
+   "util_pct": {
+    "medium": true,
+    "high": false,
+    "very-high": true
+   },
+   "makespan": {
+    "medium": false,
+    "high": true,
+    "very-high": false
+   },
+   "throughput": {
+    "medium": false,
+    "high": true,
+    "very-high": true
+   }
+  },
+  "source": "tables/paired.csv (holm_two_config; post hoc)"
+ },
+ "subgroups_high_delta": {
+  "value": {
+   "two_tier": {
+    "mean": -6.133536256596953,
+    "ci95": 3.2980556534929106
+   },
+   "two_tier.training": {
+    "mean": -7.76768943229178,
+    "ci95": 4.500046846322177
+   },
+   "two_tier.io_heavy": {
+    "mean": -5.1346645720463835,
+    "ci95": 2.927139853513067
+   },
+   "one_tier": {
+    "mean": -7.695697490291854,
+    "ci95": 2.9633023906376486
+   }
+  },
+  "source": "tables/subgroups.csv (load=high; post hoc)"
+ },
+ "live_decision_step_ms": {
+  "value": {
+   "stock-dra": {
+    "n": 10,
+    "median": 1.523439001175575,
+    "p95": 1.9327749978401698,
+    "max": 1.947282005858142
+   },
+   "ours": {
+    "n": 10,
+    "median": 1.701368502835976,
+    "p95": 1.943980998476036,
+    "max": 2.214620995800942
+   }
+  },
+  "source": "results/latency-live-20261129-063312.json (cited)"
+ },
+ "live_release_s": {
+  "value": {
+   "min": 2.6,
+   "max": 4.1
+  },
+  "source": "results/controller-20261128-140101.json (L4/L5 released_after_s; cited)"
+ },
+ "offline_latency_ms": {
+  "value": {
+   "stock-dra@3": {
+    "median": 0.0581990000227961,
+    "p95": 0.10641499989105796,
+    "n": 200
+   },
+   "ours@3": {
+    "median": 0.12175599999864062,
+    "p95": 0.1769220000369387,
+    "n": 200
+   },
+   "stock-dra@12": {
+    "median": 0.12499150000166992,
+    "p95": 0.21886200011067558,
+    "n": 200
+   },
+   "ours@12": {
+    "median": 0.8763339999404707,
+    "p95": 2.327431999901819,
+    "n": 200
+   },
+   "stock-dra@30": {
+    "median": 0.380885500135264,
+    "p95": 0.6289279999691644,
+    "n": 200
+   },
+   "ours@30": {
+    "median": 7.941085499851397,
+    "p95": 17.25567200014666,
+    "n": 200
+   },
+   "stock-dra@99": {
+    "median": 1.2713520000033895,
+    "p95": 1.9738569999390165,
+    "n": 200
+   },
+   "ours@99": {
+    "median": 76.84505800000352,
+    "p95": 176.17291200008367,
+    "n": 200
+   }
+  },
+  "source": "tables/latency.csv"
+ }
+}

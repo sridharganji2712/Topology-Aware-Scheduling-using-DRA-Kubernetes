@@ -7,3 +7,11 @@ __pycache__/
 *:Zone.Identifier
 # local virtualenv (pytest)
 .venv/
+CLAUDE.md
+docs/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+*kubeconfig*

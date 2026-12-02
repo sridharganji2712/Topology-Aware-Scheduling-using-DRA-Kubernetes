@@ -9,9 +9,18 @@ Rules agreed in the design review (2026-11-04):
   - class is explicit (no inference from free text here)
   - the generator never changes the GPU count, only how close the devices are
   - a ladder step whose attribute no driver publishes is dropped, with the reason in the report
+
+Everything the claim generator does lives in this file (the capability sources and the `gen` command were moved here
+from topo.py; topo.py keeps the same names as aliases):
+
+  python3 claimgen.py tasks/train-4gpu.yaml [--offline]     (same output as `python3 topo.py gen ...`)
 """
+import argparse
+import json
 import math
 import re
+
+import yaml
 
 PCIE = "resource.kubernetes.io/pcieRoot"
 # Planned for the driver patch: ONE shared attribute domain for all drivers. matchAttribute needs the exact same
@@ -201,3 +210,77 @@ def compile_inference(t, caps, rep):
         raise ValueError(f"no device form can hold {m:g}Gi")
     req, rep["alternatives"] = pack("gpu", alts, t["locality"] == "required")
     return {"requests": [req]}, rep
+
+
+# ================================================================================================================
+# Capability sources and the generator command (moved from topo.py; topo.py keeps the same names as aliases).
+# They use the lab's driver facts and cluster helpers from topo.py, imported only when called (topo imports this
+# module, so a top-level import would be circular).
+# ================================================================================================================
+def synthetic_slices(topo_nodes):
+    """ResourceSlices the driver SHOULD publish for topology.yaml (same shape as live ones), for offline generation."""
+    import topo
+    out = []
+    for n in topo_nodes.values():
+        devs = []
+        for dev, root, mem, _ in n.gpus():
+            devs.append({"name": dev, "attributes": {"index": {"int": int(dev.split("-")[1])}, "model": {"string": topo.GPU_MODEL},
+                                                     topo.PCIE: {"string": root}},
+                         "capacity": {"memory": {"value": f"{mem}Gi"},
+                                      "compute": {"value": str(topo.GPU_COMPUTE * mem // topo.GPU_MEM_GI)}}})
+        out.append({"spec": {"driver": n.gpu_driver, "devices": devs}})
+        if n.n_nic:
+            out.append({"spec": {"driver": n.nic_driver, "devices": [
+                {"name": dev, "attributes": {topo.PCIE: {"string": root}},
+                 "capacity": {"ingressBandwidth": {"value": f"{topo.NIC_GBPS}G"},
+                              "egressBandwidth": {"value": f"{topo.NIC_GBPS}G"}}}
+                for dev, root in n.nics()]}})
+    return out
+
+
+def caps_offline(topo_nodes):
+    """Capabilities derived from topology.yaml (the DeviceClasses topo.py creates + the slices the driver should publish)."""
+    import topo
+    return Caps(topo.device_classes(topo_nodes), synthetic_slices(topo_nodes))
+
+
+def caps_live():
+    """Capabilities read from the running cluster (DeviceClasses + ResourceSlices)."""
+    import topo
+    return Caps(topo.kjson("get", "deviceclasses")["items"], topo.kjson("get", "resourceslices")["items"])
+
+
+def load_task(path):
+    """A task spec file: either {task: {...}} or the spec itself."""
+    raw = yaml.safe_load(open(path))
+    return raw.get("task", raw)
+
+
+def generate(task, caps):
+    """Task spec -> (ResourceClaim manifest, report)."""
+    import topo
+    devices, rep = compile_task(task, caps)
+    name = re.sub(r"[^a-z0-9-]", "-", str(task.get("name", "generated")).lower())
+    return topo.claim_obj(name, devices["requests"], devices.get("constraints")), rep
+
+
+def print_generated(task_path, offline=False):
+    """The `gen` command: live discovery by default; offline derives the capabilities from topology.yaml."""
+    import topo
+    task = load_task(task_path)
+    caps = caps_offline(topo.load_topology()) if offline else caps_live()
+    claim, rep = generate(task, caps)
+    print("# claimgen report: " + json.dumps(rep, sort_keys=True))
+    print(yaml.safe_dump(claim, sort_keys=False))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Claim generator: task spec -> topology-aware DRA ResourceClaim")
+    ap.add_argument("task", help="task spec YAML (e.g. tasks/train-4gpu.yaml)")
+    ap.add_argument("--offline", action="store_true", help="derive capabilities from topology.yaml instead of the cluster")
+    a = ap.parse_args(argv)
+    print_generated(a.task, a.offline)
+
+
+if __name__ == "__main__":
+    main()

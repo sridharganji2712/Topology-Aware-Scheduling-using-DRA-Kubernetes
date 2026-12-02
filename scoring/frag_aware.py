@@ -5,16 +5,17 @@ weighted) that this placement destroys. Idea related to Fragmentation Gradient D
 which scores GPU-sharing placements by the expected fragmentation they cause for the workload mix.
 Unlike best_fit, it may accept a slightly worse topology to avoid breaking an intact group (trade-off set by LAMBDA).
 """
-from .inventory import candidates, frag_penalty, leftover, quality
+from .inventory import candidates, capacity, frag_penalty, leftover, quality
 
 NAME = "frag_aware"
 LAMBDA = 0.5
 
 
-def score(inv, p, lam=LAMBDA):
-    return quality(p) - lam * frag_penalty(inv, p)
+def score(inv, p, lam=LAMBDA, before=None):
+    return quality(p) - lam * frag_penalty(inv, p, before)
 
 
 def rank(inv, task, rng, lam=LAMBDA):
+    before = capacity(inv)                       # the cluster total, once per ranking (not once per candidate)
     return sorted(candidates(inv, task),
-                  key=lambda p: (-score(inv, p, lam), leftover(inv, p), p.node, [g.index for g in p.gpus]))
+                  key=lambda p: (-score(inv, p, lam, before), leftover(inv, p), p.node, [g.index for g in p.gpus]))

@@ -1,0 +1,642 @@
+[
+ {
+  "ok": true,
+  "got": "checks {'gated_at_admission': True, 'claim_ref': True, 'no_claim_before_decision': True, 'claim_owned_by_pod': True, 'gate_removed': True, 'env_matches_allocation': True, 'claim_released_after_completion': True}",
+  "checks": {
+   "gated_at_admission": true,
+   "claim_ref": true,
+   "no_claim_before_decision": true,
+   "claim_owned_by_pod": true,
+   "gate_removed": true,
+   "env_matches_allocation": true,
+   "claim_released_after_completion": true
+  },
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 1.3,
+  "ewait": "node: E[wait] 0s, completion 30s",
+  "reason": "node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L1",
+  "seconds": 27.0,
+  "controller_log": [
+   "13:49:33   l1: place on tier node (policy completion_q; est 30s from annotation); claim l1-topo alternatives ['pick1', 'pick2', 'pick3', 'node']",
+   "13:49:33   l1-topo: allocated gpu-0",
+   "13:49:33 [13:49:33] placed=('l1', 'node') waiting=[] released=[] errors=0",
+   "13:49:57   l1: finished; claim l1-topo released",
+   "13:49:57 [13:49:57] placed=None waiting=[] released=['l1'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:root roots ['pci0000:00'] ['gpu-0', 'gpu-1', 'nic-0']",
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 2.0,
+  "ewait": "root: E[wait] 0s, completion 1200s; node: E[wait] 0s, completion 1200s",
+  "reason": "root: feasible now | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L2",
+  "seconds": 3.1,
+  "controller_log": [
+   "13:50:00   l2: place on tier root (policy completion_q; est 1200s from annotation); claim l2-topo alternatives ['pick1', 'pick2', 'root', 'node']",
+   "13:50:00   l2-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:50:00 [13:50:00] placed=('l2', 'root') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:root after 66.2 s, roots ['pci0000:00'] ['gpu-2', 'gpu-3', 'nic-0']",
+  "first": {
+   "decision": "wait",
+   "ewait": "root: E[wait] 56s, completion 1256s; node: E[wait] 0s, completion 1740s",
+   "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now"
+  },
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-2",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-3",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 66.2,
+  "ewait": "root: E[wait] 0s, completion 1200s; node: E[wait] 0s, completion 1200s",
+  "reason": "root: feasible now | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L3#1",
+  "seconds": 75.1,
+  "controller_log": [
+   "13:50:58   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 11s, completion 1211s; node: E[wait] 0s, completion 1740s",
+   "13:50:58 [13:50:58] placed=None waiting=['l3'] released=[] errors=0",
+   "13:51:03   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 6s, completion 1206s; node: E[wait] 0s, completion 1740s",
+   "13:51:03 [13:51:03] placed=None waiting=['l3'] released=[] errors=0",
+   "13:51:08   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 1s, completion 1201s; node: E[wait] 0s, completion 1740s",
+   "13:51:08 [13:51:08] placed=None waiting=['l3'] released=[] errors=0",
+   "13:51:10   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 61s, completion 1261s; node: E[wait] 0s, completion 1740s",
+   "13:51:10 [13:51:10] placed=None waiting=['l3'] released=[] errors=0",
+   "13:51:15   b-n2b: finished; claim b-n2b-topo released",
+   "13:51:15   l3: place on tier root (policy completion_q; est 1200s from annotation); claim l3-topo alternatives ['pick1', 'root', 'node']",
+   "13:51:16   l3-topo: allocated gpu-2, gpu-3, nic-0",
+   "13:51:16 [13:51:16] placed=('l3', 'root') waiting=[] released=['b-n2b'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:root after 65.9 s, roots ['pci0000:00'] ['gpu-2', 'gpu-3', 'nic-0']",
+  "first": {
+   "decision": "wait",
+   "ewait": "root: E[wait] 55s, completion 1255s; node: E[wait] 0s, completion 1740s",
+   "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now"
+  },
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-2",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-3",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 65.9,
+  "ewait": "root: E[wait] 0s, completion 1200s; node: E[wait] 0s, completion 1200s",
+  "reason": "root: feasible now | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L3#2",
+  "seconds": 74.9,
+  "controller_log": [
+   "13:52:13   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 10s, completion 1210s; node: E[wait] 0s, completion 1740s",
+   "13:52:13 [13:52:13] placed=None waiting=['l3'] released=[] errors=0",
+   "13:52:19   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 5s, completion 1205s; node: E[wait] 0s, completion 1740s",
+   "13:52:19 [13:52:19] placed=None waiting=['l3'] released=[] errors=0",
+   "13:52:24   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 0s, completion 1200s; node: E[wait] 0s, completion 1740s",
+   "13:52:24 [13:52:24] placed=None waiting=['l3'] released=[] errors=0",
+   "13:52:25   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 61s, completion 1261s; node: E[wait] 0s, completion 1740s",
+   "13:52:25 [13:52:25] placed=None waiting=['l3'] released=[] errors=0",
+   "13:52:30   b-n2b: finished; claim b-n2b-topo released",
+   "13:52:31   l3: place on tier root (policy completion_q; est 1200s from annotation); claim l3-topo alternatives ['pick1', 'root', 'node']",
+   "13:52:31   l3-topo: allocated gpu-2, gpu-3, nic-0",
+   "13:52:31 [13:52:31] placed=('l3', 'root') waiting=[] released=['b-n2b'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:root after 64.4 s, roots ['pci0000:00'] ['gpu-2', 'gpu-3', 'nic-0']",
+  "first": {
+   "decision": "wait",
+   "ewait": "root: E[wait] 55s, completion 1255s; node: E[wait] 0s, completion 1740s",
+   "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now"
+  },
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-2",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-3",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 64.4,
+  "ewait": "root: E[wait] 0s, completion 1200s; node: E[wait] 0s, completion 1200s",
+  "reason": "root: feasible now | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L3#3",
+  "seconds": 73.9,
+  "controller_log": [
+   "13:53:24   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 15s, completion 1215s; node: E[wait] 0s, completion 1740s",
+   "13:53:24 [13:53:24] placed=None waiting=['l3'] released=[] errors=0",
+   "13:53:29   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 10s, completion 1210s; node: E[wait] 0s, completion 1740s",
+   "13:53:29 [13:53:29] placed=None waiting=['l3'] released=[] errors=0",
+   "13:53:34   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 5s, completion 1205s; node: E[wait] 0s, completion 1740s",
+   "13:53:34 [13:53:34] placed=None waiting=['l3'] released=[] errors=0",
+   "13:53:39   l3: wait (policy completion_q; est 1200s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 60s, completion 1260s; node: E[wait] 0s, completion 1740s",
+   "13:53:39 [13:53:39] placed=None waiting=['l3'] released=[] errors=0",
+   "13:53:44   b-n2b: finished; claim b-n2b-topo released",
+   "13:53:44   l3: place on tier root (policy completion_q; est 1200s from annotation); claim l3-topo alternatives ['pick1', 'root', 'node']",
+   "13:53:45   l3-topo: allocated gpu-2, gpu-3, nic-0",
+   "13:53:45 [13:53:45] placed=('l3', 'root') waiting=[] released=['b-n2b'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:node after 4.1 s, roots ['pci0000:00', 'pci0000:10', 'pci0000:80']",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 4.1,
+  "ewait": "root: E[wait] 56s, completion 1256s; node: E[wait] 0s, completion 1740s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L4#1",
+  "seconds": 12.7,
+  "controller_log": [
+   "13:53:54 [13:53:54] placed=None waiting=[] released=['b-n1', 'b-n2a', 'b-n2b'] errors=0",
+   "13:53:58   l4: place on tier node (policy immediate; est 1200s from annotation); claim l4-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "13:53:59   l4-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:53:59 [13:53:59] placed=('l4', 'node') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:node after 4.0 s, roots ['pci0000:00', 'pci0000:10', 'pci0000:80']",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 4.0,
+  "ewait": "root: E[wait] 55s, completion 1255s; node: E[wait] 0s, completion 1740s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L4#2",
+  "seconds": 12.7,
+  "controller_log": [
+   "13:54:07 [13:54:07] placed=None waiting=[] released=['b-n1', 'b-n2a', 'b-n2b'] errors=0",
+   "13:54:12   l4: place on tier node (policy immediate; est 1200s from annotation); claim l4-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "13:54:12   l4-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:54:12 [13:54:12] placed=('l4', 'node') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:node after 3.8 s, roots ['pci0000:00', 'pci0000:10', 'pci0000:80']",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 3.8,
+  "ewait": "root: E[wait] 55s, completion 1255s; node: E[wait] 0s, completion 1740s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L4#3",
+  "seconds": 12.7,
+  "controller_log": [
+   "13:54:20 [13:54:20] placed=None waiting=[] released=['b-n1', 'b-n2a', 'b-n2b'] errors=0",
+   "13:54:25   l4: place on tier node (policy immediate; est 1200s from annotation); claim l4-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "13:54:25   l4-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:54:25 [13:54:25] placed=('l4', 'node') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:node after 4.0 s",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 4.0,
+  "ewait": "root: E[wait] 55s, completion 115s; node: E[wait] 0s, completion 87s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L5#1",
+  "seconds": 12.5,
+  "controller_log": [
+   "13:54:33 [13:54:33] placed=None waiting=[] released=['b-n1', 'b-n2a', 'b-n2b'] errors=0",
+   "13:54:38   l5: place on tier node (policy completion_q; est 60s from annotation); claim l5-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "13:54:38   l5-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:54:38 [13:54:38] placed=('l5', 'node') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:node after 4.1 s",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 4.1,
+  "ewait": "root: E[wait] 56s, completion 116s; node: E[wait] 0s, completion 87s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L5#2",
+  "seconds": 12.5,
+  "controller_log": [
+   "13:54:46 [13:54:46] placed=None waiting=[] released=['b-n1', 'b-n2a', 'b-n2b'] errors=0",
+   "13:54:50   l5: place on tier node (policy completion_q; est 60s from annotation); claim l5-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "13:54:51   l5-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:54:51 [13:54:51] placed=('l5', 'node') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "place:node after 2.6 s",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 2.6,
+  "ewait": "root: E[wait] 56s, completion 116s; node: E[wait] 0s, completion 87s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L5#3",
+  "seconds": 12.9,
+  "controller_log": [
+   "13:54:59 [13:54:59] placed=None waiting=[] released=['b-n1', 'b-n2a', 'b-n2b'] errors=0",
+   "13:55:03   l5: place on tier node (policy completion_q; est 60s from annotation); claim l5-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "13:55:04   l5-topo: allocated gpu-0, gpu-1, nic-0",
+   "13:55:04 [13:55:04] placed=('l5', 'node') waiting=[] released=[] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:root after 65.8 s; claim alternatives ['pick1', 'root']",
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-2",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-3",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 65.8,
+  "ewait": "root: E[wait] 0s, completion 60s",
+  "reason": "root: feasible now",
+  "env_matches_allocation": true,
+  "id": "L6#1",
+  "seconds": 75.3,
+  "controller_log": [
+   "13:56:02   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 10s, completion 70s",
+   "13:56:02 [13:56:02] placed=None waiting=['l6'] released=[] errors=0",
+   "13:56:07   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 5s, completion 65s",
+   "13:56:07 [13:56:07] placed=None waiting=['l6'] released=[] errors=0",
+   "13:56:11   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 0s, completion 60s",
+   "13:56:11 [13:56:11] placed=None waiting=['l6'] released=[] errors=0",
+   "13:56:13   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 61s, completion 121s",
+   "13:56:13 [13:56:13] placed=None waiting=['l6'] released=[] errors=0",
+   "13:56:18   b-n2b: finished; claim b-n2b-topo released",
+   "13:56:19   l6: place on tier root (policy completion_q; est 60s from annotation); claim l6-topo alternatives ['pick1', 'root']",
+   "13:56:19   l6-topo: allocated gpu-2, gpu-3, nic-0",
+   "13:56:19 [13:56:19] placed=('l6', 'root') waiting=[] released=['b-n2b'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:root after 66.2 s; claim alternatives ['pick1', 'root']",
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-2",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-3",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 66.2,
+  "ewait": "root: E[wait] 0s, completion 60s",
+  "reason": "root: feasible now",
+  "env_matches_allocation": true,
+  "id": "L6#2",
+  "seconds": 75.1,
+  "controller_log": [
+   "13:57:17   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 11s, completion 71s",
+   "13:57:17 [13:57:17] placed=None waiting=['l6'] released=[] errors=0",
+   "13:57:22   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 6s, completion 66s",
+   "13:57:22 [13:57:22] placed=None waiting=['l6'] released=[] errors=0",
+   "13:57:27   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 1s, completion 61s",
+   "13:57:27 [13:57:27] placed=None waiting=['l6'] released=[] errors=0",
+   "13:57:29   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 61s, completion 121s",
+   "13:57:29 [13:57:29] placed=None waiting=['l6'] released=[] errors=0",
+   "13:57:34   b-n2b: finished; claim b-n2b-topo released",
+   "13:57:34   l6: place on tier root (policy completion_q; est 60s from annotation); claim l6-topo alternatives ['pick1', 'root']",
+   "13:57:35   l6-topo: allocated gpu-2, gpu-3, nic-0",
+   "13:57:35 [13:57:35] placed=('l6', 'root') waiting=[] released=['b-n2b'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:root after 65.7 s; claim alternatives ['pick1', 'root']",
+  "decision": "place:root",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-2",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-3",
+    "pci0000:00"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:00"
+   ]
+  ],
+  "roots": [
+   "pci0000:00"
+  ],
+  "released_after_s": 65.7,
+  "ewait": "root: E[wait] 0s, completion 60s",
+  "reason": "root: feasible now",
+  "env_matches_allocation": true,
+  "id": "L6#3",
+  "seconds": 74.5,
+  "controller_log": [
+   "13:58:33   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 10s, completion 70s",
+   "13:58:33 [13:58:33] placed=None waiting=['l6'] released=[] errors=0",
+   "13:58:38   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 5s, completion 65s",
+   "13:58:38 [13:58:38] placed=None waiting=['l6'] released=[] errors=0",
+   "13:58:43   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 0s, completion 60s",
+   "13:58:43 [13:58:43] placed=None waiting=['l6'] released=[] errors=0",
+   "13:58:44   l6: wait (policy completion_q; est 60s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | root: E[wait] 61s, completion 121s",
+   "13:58:44 [13:58:44] placed=None waiting=['l6'] released=[] errors=0",
+   "13:58:49   b-n2b: finished; claim b-n2b-topo released",
+   "13:58:50   l6: place on tier root (policy completion_q; est 60s from annotation); claim l6-topo alternatives ['pick1', 'root']",
+   "13:58:50   l6-topo: allocated gpu-2, gpu-3, nic-0",
+   "13:58:50 [13:58:50] placed=('l6', 'root') waiting=[] released=['b-n2b'] errors=0"
+  ]
+ },
+ {
+  "ok": true,
+  "got": "wait -> place:node after 120.9 s (W_max 120)",
+  "wait_reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "decision": "place:node",
+  "allocation": [
+   [
+    "gpus/pick1",
+    "gpu-0",
+    "pci0000:00"
+   ],
+   [
+    "gpus/pick1",
+    "gpu-1",
+    "pci0000:10"
+   ],
+   [
+    "nic",
+    "nic-0",
+    "pci0000:80"
+   ]
+  ],
+  "roots": [
+   "pci0000:00",
+   "pci0000:10",
+   "pci0000:80"
+  ],
+  "released_after_s": 120.9,
+  "ewait": "root: E[wait] 121s, completion 5121s; node: E[wait] 0s, completion 7250s",
+  "reason": "root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now",
+  "env_matches_allocation": true,
+  "id": "L7",
+  "seconds": 129.2,
+  "controller_log": [
+   "14:00:34 [14:00:34] placed=None waiting=['l7'] released=[] errors=0",
+   "14:00:39   l7: wait (policy completion_q; est 5000s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 101s, completion 5101s; node: E[wait] 0s, completion 7250s",
+   "14:00:39 [14:00:39] placed=None waiting=['l7'] released=[] errors=0",
+   "14:00:44   l7: wait (policy completion_q; est 5000s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 106s, completion 5106s; node: E[wait] 0s, completion 7250s",
+   "14:00:44 [14:00:44] placed=None waiting=['l7'] released=[] errors=0",
+   "14:00:49   l7: wait (policy completion_q; est 5000s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 111s, completion 5111s; node: E[wait] 0s, completion 7250s",
+   "14:00:49 [14:00:49] placed=None waiting=['l7'] released=[] errors=0",
+   "14:00:54   l7: wait (policy completion_q; est 5000s from annotation): root: n1 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:00: gpus 1/2, nic 1/1; n2 allocated: 3 of 4 matching devices already allocated; 1 free, request needs 2; n3 constraint: matchAttribute resource.kubernetes.io/pcieRoot over [gpus, nic]: no single value has enough devices for every request; best pci0000:80: gpus 1/2, nic 1/1 | node: feasible now | root: E[wait] 116s, completion 5116s; node: E[wait] 0s, completion 7250s",
+   "14:00:54 [14:00:54] placed=None waiting=['l7'] released=[] errors=0",
+   "14:00:59   l7: place on tier node (policy completion_q; est 5000s from annotation); claim l7-topo alternatives ['pick1', 'pick2', 'pick3', 'root', 'node']",
+   "14:01:00   l7-topo: allocated gpu-0, gpu-1, nic-0",
+   "14:01:00 [14:01:00] placed=('l7', 'node') waiting=[] released=[] errors=0"
+  ]
+ }
+]

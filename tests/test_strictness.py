@@ -10,9 +10,8 @@ import pytest
 
 import simulate
 from scoring.inventory import Gpu, Inventory, Placement
-from strictness import POLICIES, Cfg, Place, Wait, factor
-from strictness.common import expected_wait
-from strictness.skirental import threshold
+from strictness import POLICIES, Cfg, Place, Wait, factor, is_wait
+from strictness.completion import expected_wait          # policy B's E[wait] (each policy file has its own copy)
 
 
 def inv_x(used=("gpu-2",)):
@@ -44,11 +43,6 @@ def test_factor_worked():
     assert factor(0.4, 0.4) == pytest.approx(1.6)
 
 
-# ------------------------------------------------------------------ F threshold (plan §2.1 worked check)
-def test_skirental_threshold_worked_check():
-    assert threshold(50, 0.4, 1.0, 0.4) == pytest.approx(30.0)
-
-
 # ------------------------------------------------------------------ A
 def test_a_never_waits_when_a_tier_is_feasible():
     inv, g = inv_x()
@@ -56,20 +50,7 @@ def test_a_never_waits_when_a_tier_is_feasible():
     inv2, _ = inv_x(used=())
     assert POLICIES["immediate"].decide(job(), 0.0, inv2, [], Cfg()) == Place(0)
     full, _ = inv_x(used=("gpu-0", "gpu-1", "gpu-2"))
-    assert isinstance(POLICIES["immediate"].decide(job(), 0.0, full, [], Cfg()), Wait)
-
-
-# ------------------------------------------------------------------ B
-def test_b_waits_until_d_then_places():
-    inv, g = inv_x()
-    d = POLICIES["delay"].decide(job(), 5.0, inv, running_at(g, 50.0), Cfg(delay=10))
-    assert d == Wait(10.0)
-    assert POLICIES["delay"].decide(job(), 10.0, inv, running_at(g, 50.0), Cfg(delay=10)) == Place(1)
-
-
-def test_b_takes_tier1_when_feasible():
-    inv, _ = inv_x(used=())
-    assert POLICIES["delay"].decide(job(), 0.0, inv, [], Cfg(delay=10)) == Place(0)
+    assert is_wait(POLICIES["immediate"].decide(job(), 0.0, full, [], Cfg()))
 
 
 # ------------------------------------------------------------------ D (plan §7.1 numbers)
@@ -85,25 +66,6 @@ def test_d_falls_back_when_tier1_frees_late():
     assert POLICIES["completion"].decide(job(), 0.0, inv, running_at(g, 40.0), Cfg()) == Place(1)
 
 
-# ------------------------------------------------------------------ F
-def test_f_threshold_zero_falls_back_immediately():
-    inv, g = inv_x()
-    assert POLICIES["skirental"].decide(job(est=0.0), 0.0, inv, running_at(g, 10.0), Cfg()) == Place(1)
-
-
-def test_f_waits_until_break_even_then_falls_back():
-    inv, g = inv_x()
-    for now in (0.0, 29.0):                       # timer at the break-even point 50 * (1.6 - 1.0) = 30 (float: 30.000...04)
-        d = POLICIES["skirental"].decide(job(), now, inv, running_at(g, 100.0), Cfg())
-        assert isinstance(d, Wait) and d.until == pytest.approx(30.0)
-    assert POLICIES["skirental"].decide(job(), 30.0, inv, running_at(g, 100.0), Cfg()) == Place(1)
-
-
-def test_f_takes_tier1_when_feasible():
-    inv, _ = inv_x(used=())
-    assert POLICIES["skirental"].decide(job(), 0.0, inv, [], Cfg()) == Place(0)
-
-
 # ------------------------------------------------------------------ guards
 @pytest.mark.parametrize("pol", sorted(POLICIES))
 def test_required_job_never_falls_back(pol):
@@ -111,22 +73,22 @@ def test_required_job_never_falls_back(pol):
     j = job(tiers=("root",), locality="required")
     for now in (0.0, 50.0, 119.0, 120.0, 500.0):
         d = POLICIES[pol].decide(j, now, inv, running_at(g, 1000.0), Cfg())
-        assert d != Place(1) and isinstance(d, Wait), (pol, now, d)
+        assert d != Place(1) and is_wait(d), (pol, now, d)
 
 
 @pytest.mark.parametrize("pol", sorted(POLICIES))
 def test_every_policy_places_at_wmax(pol):
     inv, g = inv_x()                              # tier 1 frees only far in the future; tier 2 feasible
-    cfg = Cfg(wmax=120.0, delay=1000.0, alpha=0.0)
+    cfg = Cfg(wmax=120.0)
     assert POLICIES[pol].decide(job(est=1000.0), 120.0, inv, running_at(g, 1000.0), cfg) == Place(1)
 
 
-@pytest.mark.parametrize("pol", ["delay", "expected_wait", "completion", "skirental"])
+@pytest.mark.parametrize("pol", ["completion", "completion_q"])
 def test_voluntary_wait_gets_a_timer_by_wmax(pol):
     inv, g = inv_x()
-    cfg = Cfg(wmax=120.0, delay=1000.0, alpha=0.0)
+    cfg = Cfg(wmax=120.0)
     d = POLICIES[pol].decide(job(est=1000.0), 0.0, inv, running_at(g, 110.0), cfg)
-    if isinstance(d, Wait):
+    if is_wait(d):
         assert d.until is not None and d.until <= 120.0
 
 
@@ -154,15 +116,15 @@ def _spec(pol, seed, **kw):
 
 
 def test_determinism_same_seed_same_result():
-    specs = [_spec(p, s) for p in ("skirental", "completion") for s in range(3)]
+    specs = [_spec(p, s) for p in ("completion_q", "completion") for s in range(3)]
     assert simulate.run_grid(specs, 1) == simulate.run_grid(specs, 1) == simulate.run_grid(specs, 2)
 
 
-def test_a_sets_no_timers_and_f_uses_them():
+def test_a_sets_no_timers_and_d_uses_them():
     a = [simulate.run_one(_spec("immediate", s)) for s in range(5)]
-    f = [simulate.run_one(_spec("skirental", s)) for s in range(5)]
+    d = [simulate.run_one(_spec("completion", s)) for s in range(5)]
     assert all(r["wakeups"] == 0 for r in a)
-    assert sum(r["wakeups"] for r in f) > 0
+    assert sum(r["wakeups"] for r in d) > 0
 
 
 @pytest.mark.parametrize("pol", sorted(POLICIES))

@@ -1,0 +1,22 @@
+# Optional RL extra (plan 11, strictness policy D). The core lab (topo.py, simulate.py, controller/) never imports these;
+# only the RL code paths do, lazily. Installed into .venv only (PEP 668), on 2026-11-29:
+#
+#   .venv/bin/pip install torch==2.15.0+cpu --index-url https://download.pytorch.org/whl/cpu
+#   .venv/bin/pip install -r requirements-rl.txt
+#
+# CPU-only torch on purpose: the policy is a tiny MLP (16 -> 64 -> 64 -> 2) and the time goes into the pure-Python
+# simulator, so a GPU gives no speed-up (stable-baselines3 itself recommends the CPU for PPO without a CNN), and the
+# CUDA build is ~2 GB.
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+sb3-contrib==2.9.2
+torch==2.15.0
+# pulled in by the above (exact versions as installed)
+cloudpickle==3.1.3
+Farama-Notifications==0.0.6
+filelock==4.2.4
+fsspec==2026.9.0
+mpmath==1.3.0
+networkx==3.7
+sympy==1.14.0
+typing_extensions==4.16.0

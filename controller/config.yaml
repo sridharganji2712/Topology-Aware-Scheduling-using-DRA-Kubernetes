@@ -1,0 +1,19 @@
+# Topology-aware placement controller (plan 09, Phase 5). Times are in SECONDS (the simulator used abstract units).
+namespace: topo-demo            # only pods here are touched (and only those with the topo.lab/class annotation)
+gate: topo.lab/placement        # scheduling gate added at admission, removed once the claim exists
+claim_suffix: "-topo"           # the pod's claim is named <pod name><suffix>, created only when decided
+policy: completion_q            # default strictness policy: C (queue-aware expected completion). Per pod: topo.lab/policy
+wmax: 1800                      # starvation cap: a preferred pod falls back to the best feasible tier after this wait
+pins: 3                         # pinned placements put first in the claim's firstAvailable list (scorer: frag_aware)
+resync: 5                       # seconds between reconcile passes (the controller also wakes at policy timers)
+alloc_timeout: 60               # seconds to wait for the scheduler to allocate a just-created claim
+perf_model: true                # use the simulator's performance-model costs (GPU-NIC across roots = 0.65 x same root)
+runtime_defaults:               # class default when a pod has no topo.lab/runtime annotation and no history yet
+  training: 1800
+  io_heavy: 1200
+  inference: 600
+  generic: 900
+transport: docker               # docker = kubectl inside the control-plane container (works while Docker Desktop's
+                                #          port forwarding into WSL is broken); context = kubectl --context <context>
+context: kind-dra-lab
+docker_node: dra-lab-control-plane

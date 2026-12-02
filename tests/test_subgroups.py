@@ -30,14 +30,14 @@ def test_subgroup_definitions_match_ladders():
 
 
 def test_shares_and_decomposition():
-    runs = {"A": _runs("immediate"), "D": _runs("completion"), "F": _runs("skirental")}
+    runs = {"A": _runs("immediate"), "B": _runs("completion"), "C": _runs("completion_q")}
     checks = simulate.subgroup_sanity(runs, "A", "test")
     assert all(ok for _, ok, _ in checks), checks
 
 
 def test_c0_zero_delta_in_every_subgroup():
     a = _runs("immediate", c_scale=0.0)
-    for pol in ("completion", "skirental"):
+    for pol in ("completion", "completion_q"):
         r = _runs(pol, c_scale=0.0)
         for g in simulate.SUBGROUPS:
             for m, _ in simulate.SUB_METRICS:
